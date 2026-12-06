@@ -1,0 +1,11 @@
+--- a/music_assistant/controllers/streams/audio.py
++++ b/music_assistant/controllers/streams/audio.py
+@@ -3921,7 +3921,7 @@
+             and "-re" not in extra_input_args
+             and "-readrate" not in extra_input_args
+         ):
+-            extra_input_args += ["-readrate", "1", "-readrate_initial_burst", "0.5"]
++            extra_input_args += ["-readrate", "1", "-readrate_initial_burst", "0.15"]
+ 
+         # handle seek support
+         if seek_position and streamdetails.duration and streamdetails.allow_seek:

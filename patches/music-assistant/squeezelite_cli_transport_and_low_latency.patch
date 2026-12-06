@@ -1,0 +1,44 @@
+--- a/music_assistant/providers/squeezelite/player.py
++++ b/music_assistant/providers/squeezelite/player.py
+@@ -526,6 +526,8 @@
+             # instead 'buffer ready' will be called when the buffer is full
+             # to coordinate a start of multiple synced players
+             autostart=auto_play,
++            stream_threshold=32 if audio_source_active else 200,
++            output_threshold=2 if audio_source_active else 20,
+         )
+         # TODO: When we implement server clock sync, we can remove the pause here
+         # and rely on unpause_at + HEADROOM in the buffer_ready handler. LMS
+@@ -615,6 +617,21 @@
+         # event data is str, not dict
+         # TODO: fix this in the aioslimproto lib
+         event_data = cast("str", event.data)
++        if event_data == "button play_pause":
++            await self.mass.players.cmd_play_pause(self.player_id)
++            return
++        if event_data == "button play":
++            await self.mass.players.cmd_play(self.player_id)
++            return
++        if event_data == "button pause":
++            await self.mass.players.cmd_pause(self.player_id)
++            return
++        if event_data in ("button jump_fwd", "button fwd"):
++            await self.mass.players.cmd_next_track(self.player_id)
++            return
++        if event_data in ("button jump_rew", "button rew"):
++            await self.mass.players.cmd_previous_track(self.player_id)
++            return
+         queue = self.mass.player_queues.get_active_queue(self.player_id)
+         if not queue:
+             return
+@@ -641,10 +658,6 @@
+             await self.mass.player_queues.set_shuffle(queue.queue_id, shuffle_enabled)
+             self.client.extra_data["playlist shuffle"] = int(shuffle_enabled)
+             self.client.signal_update()
+-        elif event_data in ("button jump_fwd", "button fwd"):
+-            await self.mass.player_queues.next(queue.queue_id)
+-        elif event_data in ("button jump_rew", "button rew"):
+-            await self.mass.player_queues.previous(queue.queue_id)
+         elif event_data.startswith("time "):
+             # seek request
+             _, param = event_data.split(" ", 1)
