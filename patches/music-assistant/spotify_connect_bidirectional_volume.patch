@@ -1,37 +1,66 @@
-From 47626ab000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: gimgiwer <gimgiwer@gmail.com>
-Date: Sun, 27 Sep 2026 13:51:33 +0300
-Subject: [PATCH] fix(spotify_connect): enable bidirectional volume sync on PLAYER_UPDATED
-
-In Music Assistant 2.10.x, the Spotify Connect provider (soloist) does not
-forward player volume updates to Spotify when volume changes outside the app
-(e.g., via hardware speaker buttons or MA UI).
-
-This patch listens to EventType.PLAYER_UPDATED in _on_player_event and calls
-_sync_player_volume_to_spotify whenever the player volume differs from
-daemon.last_volume_sent. This ensures physical buttons and MA sliders
-smoothly move the Spotify volume slider on connected clients.
-
----
- music_assistant/providers/spotify_connect/provider.py | 9 +++++++++
- 1 file changed, 9 insertions(+)
-
 --- a/music_assistant/providers/spotify_connect/provider.py
 +++ b/music_assistant/providers/spotify_connect/provider.py
-@@ -628,6 +628,15 @@ class SpotifyConnectProvider(PluginProvider):
+@@ -203,6 +203,7 @@
+         self._reconcile_lock = asyncio.Lock()
+         self._unload_called = False
+         self._unsubscribe: Callable[[], None] | None = None
++        self._pending_vol_tasks: dict[str, asyncio.Task[None]] = {}
+         # the connected players are immutable per load: config changes reload the provider
+         self._assigned_player_ids: tuple[str, ...] = tuple(
+             cast("list[str]", self.get_config_value(CONF_CONNECTED_PLAYERS) or [])
+@@ -306,6 +307,9 @@
+         if self._unsubscribe is not None:
+             self._unsubscribe()
+             self._unsubscribe = None
++        for task in self._pending_vol_tasks.values():
++            task.cancel()
++        self._pending_vol_tasks.clear()
+         async with self._reconcile_lock:
+             daemons = list(self._daemons.values())
+             self._daemons.clear()
+@@ -657,6 +661,8 @@
                      self._clear_active_player(daemon)
                      await self._stop_daemon(daemon)
              return
 +        if event.event == EventType.PLAYER_UPDATED and event.object_id:
-+            if daemon := self._daemons.get(event.object_id):
-+                player = self.mass.players.get_player(event.object_id)
-+                if player and player.state.volume_level is not None:
-+                    if daemon.last_volume_sent != player.state.volume_level:
-+                        self.mass.create_task(
-+                            self._sync_player_volume_to_spotify(daemon, event.object_id)
-+                        )
-+            return
++            self._schedule_volume_sync_for_player(event.object_id)
          if event.event == EventType.PLAYER_ADDED and event.object_id:
              # a re-registered player earns a permanently failed daemon a fresh start
              self._failed_player_ids.discard(event.object_id)
--- 
+@@ -1242,6 +1248,36 @@
+             daemon.last_volume_sent = previous_volume
+             self.logger.debug("Could not set volume on %s: %s", daemon.in_use_by_player, err)
+ 
++    def _schedule_volume_sync_for_player(self, player_id: str) -> None:
++        """Debounce volume sync to Spotify when a player volume updates outside cmd_volume_set."""
++        for daemon in self._daemons.values():
++            if daemon.in_use_by_player != player_id:
++                continue
++            if not daemon.playing and not daemon.spotify_session_active:
++                continue
++            player = self.mass.players.get_player(player_id)
++            if player is None:
++                continue
++            vol = player.state.volume_level
++            if vol is None:
++                vol = player.state.group_volume
++            if vol is None or max(0, min(100, vol)) == daemon.last_volume_sent:
++                continue
++            if prev := self._pending_vol_tasks.pop(daemon.player_id, None):
++                prev.cancel()
++
++            async def _debounced_sync(d: _PlayerDaemon = daemon, pid: str = player_id) -> None:
++                try:
++                    await asyncio.sleep(0.12)
++                    await self._sync_player_volume_to_spotify(d, pid)
++                except asyncio.CancelledError:
++                    return
++                finally:
++                    if self._pending_vol_tasks.get(d.player_id) is asyncio.current_task():
++                        self._pending_vol_tasks.pop(d.player_id, None)
++
++            self._pending_vol_tasks[daemon.player_id] = self.mass.create_task(_debounced_sync())
++
+     async def _sync_player_volume_to_spotify(self, daemon: _PlayerDaemon, player_id: str) -> None:
+         """
+         Push a player's current volume to the backend (best-effort).
