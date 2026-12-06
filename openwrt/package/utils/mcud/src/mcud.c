@@ -36,7 +36,8 @@
 #define MCU_KEEPALIVE_SEC    60   /* default for -k, see sleep_timer_cb */
 #define VOL_STEP_DB          1   /* percent fallback for when Master's raw range is unreadable */
 #define MCU_VOL_STEP         2   /* one panel press moves the MCU's own counter this far */
-#define MCU_VOL_ECHO_MS      2000 /* the MCU restates a level we sent it about a second later */
+#define MCU_VOL_ECHO_MS      400  /* UART echo window for our AXX+VOL TX */
+#define MCU_VOL_DEFER_MS     1500 /* defer AXX+VOL sync after panel volume press */
 #define MCU_WAKE_BURST_MS    3000 /* and restates it twice during its own wake poll */
 #define MAX_LINE_LEN         128
 #define READ_BUF_SIZE        256
@@ -133,8 +134,11 @@ static int64_t g_last_button_ms = 0;
 
 static time_t g_mcu_link_ts = 0;      /* when we last ran the MCU handshake */
 static int  g_mcu_vol = -1;           /* the MCU's own volume counter, as last reported */
+static int  g_mcu_vol_prev = -1;      /* g_mcu_vol before our last AXX+VOL TX */
 static int64_t g_mcu_vol_tx_ms = 0;   /* when we last handed the MCU a level of ours */
+static int64_t g_last_panel_vol_ms = 0; /* last real panel volume press */
 static int64_t g_mcu_burst_ms = 0;    /* when the MCU last started its own wake poll */
+static struct uloop_timeout g_mcu_vol_sync_t;
 static char g_mcu_ver[16] = "";
 static time_t g_last_vol_pub_sec = 0;
 static int    g_pending_vol_pub = -1;
@@ -182,6 +186,7 @@ static void mcu_report_state(const char *tag, int val);
 static void vol_touch(void);
 static void fire_preset(int preset, int announce);
 static void mqtt_send_sensor(const char *sensor, const char *val);
+static int is_audio_active(void);
 
 static int uart_send(const char *cmd) {
     if (g_uart_fd < 0 || !cmd) return -1;
@@ -304,33 +309,7 @@ static int source_from_plm(int code) {
     }
 }
 
-/* Checks if audio is playing or if external inputs (AUX/BT) are active */
-static int is_audio_active(void) {
-    if (g_current_source == 2 && !g_sleep_in_aux) return 1;
-    if (g_current_source == 1 && !g_sleep_in_bt) return 1;
-
-    const char *status_paths[] = {
-        "/proc/asound/card0/pcm0p/sub0/status",
-        "/proc/asound/card1/pcm0p/sub0/status",
-        NULL
-    };
-
-    for (int i = 0; status_paths[i]; i++) {
-        int fd = open(status_paths[i], O_RDONLY | O_NONBLOCK);
-        if (fd >= 0) {
-            char buf[128];
-            ssize_t n = read(fd, buf, sizeof(buf) - 1);
-            close(fd);
-            if (n > 0) {
-                buf[n] = '\0';
-                if (strstr(buf, "RUNNING") || strstr(buf, "DRAINING")) {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
+/* is_audio_active() lives below ma_connected()/ma_active() so it can query g_ma_mode. */
 
 #define PCM_STATUS_PATH "/proc/asound/card0/pcm0p/sub0/status"
 #define STALL_TICKS   6   /* 6 * SLEEP_CHECK_MS = 30 s of a frozen ring */
@@ -826,7 +805,39 @@ static int ma_has_transport(void) {
            (g_ma_mode == 1 || g_ma_mode == 2);
 }
 
-static void mcu_sync_volume(int real_vol) {
+/* Checks if audio is playing or if external inputs (AUX/BT) are active */
+static int is_audio_active(void) {
+    if (g_current_source == 2 && !g_sleep_in_aux) return 1;
+    if (g_current_source == 1 && !g_sleep_in_bt) return 1;
+    if (g_current_source == 0 && g_ma_owns_volume) {
+        /* squeezelite holds dmix RUNNING continuously with silence; ask MA instead */
+        return (ma_connected() && g_ma_id[0] && g_ma_mode == 1) ? 1 : 0;
+    }
+
+    const char *status_paths[] = {
+        "/proc/asound/card0/pcm0p/sub0/status",
+        "/proc/asound/card1/pcm0p/sub0/status",
+        NULL
+    };
+
+    for (int i = 0; status_paths[i]; i++) {
+        int fd = open(status_paths[i], O_RDONLY | O_NONBLOCK);
+        if (fd >= 0) {
+            char buf[128];
+            ssize_t n = read(fd, buf, sizeof(buf) - 1);
+            close(fd);
+            if (n > 0) {
+                buf[n] = '\0';
+                if (strstr(buf, "RUNNING") || strstr(buf, "DRAINING")) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void mcu_sync_volume_now(int real_vol) {
     if (real_vol < 0) real_vol = 0;
     if (real_vol > 100) real_vol = 100;
     /* STM8S fw 0109 quantizes volume onto an even grid (step 2).
@@ -835,12 +846,42 @@ static void mcu_sync_volume(int real_vol) {
     int even_vol = (real_vol / 2) * 2;
     if (even_vol == g_mcu_vol) return;
 
+    g_mcu_vol_prev = g_mcu_vol;
     g_mcu_vol = even_vol;
     g_mcu_vol_tx_ms = mono_ms();
     char buf[16];
     snprintf(buf, sizeof(buf), "AXX+VOL+%03d\n", even_vol);
     uart_send(buf);
     LOG_DEBUG("MCU volume synced to %d%% (shadow %d%%)", real_vol, even_vol);
+}
+
+static void mcu_vol_sync_cb(struct uloop_timeout *t) {
+    int64_t now = mono_ms();
+    if (g_last_panel_vol_ms > 0) {
+        int64_t since_panel = now - g_last_panel_vol_ms;
+        if (since_panel < MCU_VOL_DEFER_MS) {
+            uloop_timeout_set(t, (int)(MCU_VOL_DEFER_MS - since_panel));
+            return;
+        }
+    }
+    int v = ma_active() ? g_ma_vol : g_user_vol;
+    if (v >= 0) mcu_sync_volume_now(v);
+}
+
+static void mcu_sync_volume(int real_vol) {
+    if (real_vol < 0) real_vol = 0;
+    if (real_vol > 100) real_vol = 100;
+    if (!g_running) return;
+    if (g_last_panel_vol_ms > 0) {
+        int64_t since_panel = mono_ms() - g_last_panel_vol_ms;
+        if (since_panel < MCU_VOL_DEFER_MS) {
+            g_mcu_vol_sync_t.cb = mcu_vol_sync_cb;
+            uloop_timeout_set(&g_mcu_vol_sync_t, (int)(MCU_VOL_DEFER_MS - since_panel));
+            return;
+        }
+    }
+    uloop_timeout_cancel(&g_mcu_vol_sync_t);
+    mcu_sync_volume_now(real_vol);
 }
 
 /* One number for the user: whatever the keys move right now is what the MCU
@@ -875,8 +916,13 @@ static void ma_disconnect(int retry) {
     g_ma_connecting = 0;
     g_ma_rxlen = 0;
     g_ma_mode = -1;
+    g_ma_power = -1;
+    g_ma_id[0] = '\0';
+    g_ma_vol_target = -1;
     uloop_timeout_cancel(&g_ma_poll_t);
-    if (was_owner) {
+    /* In smarthome (-o), squeezelite stays the sole player with Slimproto fader;
+     * dropping Master to g_ma_vol on transient CLI reconnects double-attenuates. */
+    if (was_owner && !g_ma_owns_volume) {
         ma_sync_master(0);
         vol_publish_visible();
     }
@@ -916,26 +962,39 @@ static int ma_send(const char *fmt, ...) {
     return ma_write(line);
 }
 
-/* Start MA from cold. Its own API can do that from any state, the CLI needs two
- * steps: with power 0 the queue is hidden from every verb, and the only one that
- * makes a stopped player sound is the front-panel emulation - "play", "mode play"
- * and "playlist jump" are all accepted and all do nothing. Refused while the
- * speaker is making sound by other means, because the same press arrives while
- * Spotify or line-in is the source, and MA joining in there is a second source,
- * not a resume. */
+/* Start MA from cold. With power 0, wake the player first, then send "button play"
+ * (routes to cmd_play in MA 2.10.15+; never use button jump_rew which runs
+ * previous()). Refused while the speaker is making sound by other means in
+ * standalone mode. */
 static int ma_start(void) {
     if (!ma_connected() || !g_ma_id[0]) return -1;
     /* smarthome: squeezelite is the only dmix client and holds the substream
-     * RUNNING forever, so is_audio_active() can never say "idle" here - and
-     * with -o there are no local players left to collide with. The guard
-     * only means anything in standalone, and there the real conflict is a
-     * different cabinet input, not a stale dmix slot. */
+     * RUNNING forever, so is_audio_active() cannot tell idle from playing via
+     * dmix; with -o there are no local players left to collide with. */
     if (!g_ma_owns_volume && (g_current_source != 0 || is_audio_active()))
         return -1;
     if (g_ma_power == 0 && ma_send("power 1") != 0) return -1;
-    if (ma_send("button jump_rew") != 0) return -1;
+    if (ma_send("button play") != 0) return -1;
     LOG_INFO("Music Assistant woken from stopped");
     return 0;
+}
+
+static void transport_ma_or_local(const char *ma_verb, const char *local_act, const char *tag) {
+    if (g_current_source == 0 && (g_ma_owns_volume || ma_has_transport())) {
+        if (ma_send("%s", ma_verb) == 0) {
+            ma_send("status - 1 tags:alKd");
+            return;
+        }
+        if (g_ma_owns_volume) {
+            LOG_WARN("%s: MA unreachable, no local players in smarthome", tag);
+            return;
+        }
+    }
+    if (g_current_source == 0) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "/usr/bin/player_control.sh %s", local_act);
+        spawn_async(cmd);
+    }
 }
 
 /* Panel key, ubus transport and MQTT TOGGLE all need the same decision.
@@ -1144,7 +1203,7 @@ static void ma_parse_line(char *line) {
     if (ma_active()) {
         ma_sync_master(1);
         if (!was_owner) vol_publish_visible();
-    } else if (was_owner) {
+    } else if (was_owner && !g_ma_owns_volume) {
         ma_sync_master(0);
         vol_publish_visible();
     }
@@ -1298,9 +1357,7 @@ static void mixer_event_cb(struct uloop_fd *ufd, unsigned int events) {
          * "the user chose 0", persisted, and then restored on unmute: silence. */
         if (vol >= 0 && vol != g_user_vol && vol != g_master_set_vol && !ma_active()) {
             g_user_vol = vol;
-            mcu_report_state("VOL", g_user_vol);
-            g_mcu_vol = (g_user_vol / 2) * 2;
-            g_mcu_vol_tx_ms = mono_ms();
+            mcu_sync_volume(g_user_vol);
             mqtt_publish_volume(g_user_vol);
             vol_touch();
             LOG_INFO("Master volume changed externally: %d%%", g_user_vol);
@@ -1331,7 +1388,7 @@ static void mixer_event_cb(struct uloop_fd *ufd, unsigned int events) {
  * is not in here on purpose: librespot owns that control now and would fight
  * both the park-at-max on startup and the abandoned-duck sweep below. VoIP went
  * with voip_in when it was cut from asound.conf. */
-static const char *k_duck_controls[] = {"AirPlay", "Music", "TTS", "Alarm", "Timer", "Squeeze", NULL};
+static const char *k_duck_controls[] = {"AirPlay", "Music", "TTS", "Alarm", "Timer", "Squeeze", "UPnP", NULL};
 
 /* ha_ducking.sh holds an flock on this file for its whole run, so the lock
  * frees itself no matter how the script dies. A control sitting below max
@@ -1401,7 +1458,7 @@ static void check_duck_controls(void) {
 static void alsa_probe_pcms(void) {
     static const char *const pcms[] = {
         "master", "squeeze_in", "spotify_in", "airplay_in",
-        "music_in", "tts_in", "alarm_in", "timer_in", NULL
+        "upnp_in", "music_in", "tts_in", "alarm_in", "timer_in", NULL
     };
 
     for (int i = 0; pcms[i]; i++) {
@@ -1738,12 +1795,12 @@ static void mqtt_on_message(struct mosquitto *mosq, void *userdata, const struct
                         return;
                     }
                 }
-                ma_cmd = "mode play";
+                ma_cmd = "button play";
             }
-            else if (strcasecmp(payload, "PAUSE") == 0)  ma_cmd = "mode pause";
+            else if (strcasecmp(payload, "PAUSE") == 0)  ma_cmd = "button pause";
             else if (strcasecmp(payload, "STOP") == 0)   ma_cmd = "mode stop";
-            else if (strcasecmp(payload, "NEXT") == 0)   ma_cmd = "playlist index +1";
-            else if (strcasecmp(payload, "PREV") == 0)   ma_cmd = "playlist index -1";
+            else if (strcasecmp(payload, "NEXT") == 0)   ma_cmd = "button fwd";
+            else if (strcasecmp(payload, "PREV") == 0)   ma_cmd = "button rew";
             /* MA's stream is pushed from the server, so ducking squeezelite's
              * softvol only mutes it - the transport has to go to the server. */
             if (ma_cmd && ma_active() && ma_send("%s", ma_cmd) == 0) {
@@ -2389,7 +2446,6 @@ static void mcu_report_state(const char *tag, int val) {
 
 static void process_mcu_command(const char *cmd) {
     LOG_DEBUG("MCU RX: [%s]", cmd);
-    g_last_activity_time = now_mono();
 
     /* The MCU polls us for state and waits for an answer. Ignoring these is why
      * the front LEDs used to sit in whatever state the MCU last guessed. Codes
@@ -2419,12 +2475,15 @@ static void process_mcu_command(const char *cmd) {
         uart_send("AXX+SLV+NOT\n");
         return;
     } else if (strstr(cmd, "MCU+VOL+GET")) {
-        /* stock's AXX+VOL+00%d / 0%d / 100 triple is just %03d. The MCU adopts
-         * whatever we answer and restates it, so mark the time or the restatement
-         * looks like a key press. */
+        /* stock's AXX+VOL+00%d / 0%d / 100 triple is just %03d. Quantize to the
+         * STM8S even grid before sending so its restatement lands at delta == 0. */
         int v = ma_active() ? g_ma_vol : g_user_vol;
-        mcu_report_state("VOL", v);
-        g_mcu_vol = (v / 2) * 2;
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        int even = (v / 2) * 2;
+        mcu_report_state("VOL", even);
+        g_mcu_vol_prev = g_mcu_vol;
+        g_mcu_vol = even;
         g_mcu_vol_tx_ms = mono_ms();
         return;
     } else if (strstr(cmd, "MCU+PLY+GET")) {
@@ -2484,9 +2543,14 @@ static void process_mcu_command(const char *cmd) {
         d = seen ? v - g_mcu_vol : 0;
 
         if (ms - g_mcu_vol_tx_ms < MCU_VOL_ECHO_MS) {
-            g_mcu_vol = v;
             if (d == 0) {
+                g_mcu_vol = v;
                 LOG_DEBUG("MCU volume counter %d%% (ignored: exact echo of our level)", v);
+                return;
+            }
+            if (g_mcu_vol_prev >= 0 && v == g_mcu_vol_prev) {
+                LOG_DEBUG("MCU volume %d%% ignored: stale pre-TX value (prev=%d, cur=%d)",
+                          v, g_mcu_vol_prev, g_mcu_vol);
                 return;
             }
         }
@@ -2502,6 +2566,8 @@ static void process_mcu_command(const char *cmd) {
         if (d > 0 && d <= 10) {
             int steps = (d + 1) / MCU_VOL_STEP;
             if (steps < 1) steps = 1;
+            g_last_panel_vol_ms = ms;
+            g_last_activity_time = now_mono();
             LOG_INFO("Panel volume key up x%d (MCU counter %d, delta %+d)", steps, v, d);
             adjust_user_volume(steps);
             ubus_notify_button("vol_up");
@@ -2509,6 +2575,8 @@ static void process_mcu_command(const char *cmd) {
             int abs_d = -d;
             int steps = (abs_d + 1) / MCU_VOL_STEP;
             if (steps < 1) steps = 1;
+            g_last_panel_vol_ms = ms;
+            g_last_activity_time = now_mono();
             LOG_INFO("Panel volume key down x%d (MCU counter %d, delta %+d)", steps, v, d);
             adjust_user_volume(-steps);
             ubus_notify_button("vol_down");
@@ -2531,6 +2599,7 @@ static void process_mcu_command(const char *cmd) {
             return;
         }
         g_last_button_ms = now_ms;
+        g_last_activity_time = now_mono();
     }
 
     if (strstr(cmd, "MCU+KEY+VOL+")) {
@@ -2560,6 +2629,7 @@ static void process_mcu_command(const char *cmd) {
             uart_send("AXX+KEY+NIL\n");
         }
     } else if (!strncmp(cmd, "MCU+PRE+", 8) && isdigit((unsigned char)cmd[8])) {
+        g_last_activity_time = now_mono();
         /* The same key held until it blinks. Stock stored whatever was playing into
          * that slot; nothing here can, so it goes out as its own button and whatever
          * HA has bound to it decides. The MCU still wants OK%01d or FF%01d back
@@ -2604,6 +2674,7 @@ static void process_mcu_command(const char *cmd) {
             adopt_audio_source(2);
         } else if (strncmp(p, "008", 3) == 0) {
             /* wake request: keep the amp rail up, the MCU expects us alive */
+            g_last_activity_time = now_mono();
             uart_send(CMD_POWER_ON);
         }
         /* 007/008 open the MCU's own poll burst, and it restates its volume twice
@@ -2617,6 +2688,7 @@ static void process_mcu_command(const char *cmd) {
             uart_send(CMD_AUDIOPRO_WAKE_S);
             uart_send("AXX+S2M+011\n");
         } else if (strncmp(p, "008", 3) == 0) {
+            g_last_activity_time = now_mono();
             uart_send(CMD_POWER_ON);
         }
     /* Charge state comes in on MCU+BAT++ON / MCU+BAT+OFF. There is no MCU+CHA+
@@ -2630,6 +2702,7 @@ static void process_mcu_command(const char *cmd) {
     } else if (strstr(cmd, "MCU+BAT++ON") || strstr(cmd, "MCU+BAT+ON") || strstr(cmd, "BAT+ON")) {
         LOG_INFO("Charger connected (%s)", strstr(cmd, "MCU+BAT++ON") ? "MCU+BAT++ON" : "MCU+BAT+ON");
         g_is_charging = 1;
+        g_last_activity_time = now_mono();
         mqtt_send_sensor("charging", "true");
         ubus_notify_battery(g_battery_pct, g_is_charging);
         spawn_async("/usr/sbin/iw dev phy0-sta0 set power_save off");
@@ -2641,6 +2714,7 @@ static void process_mcu_command(const char *cmd) {
          * thing it tells us on the way down is MCU+BAT+LOW. */
         LOG_INFO("Charger disconnected (MCU+BAT+OFF) - running on battery");
         g_is_charging = 0;
+        g_last_activity_time = now_mono();
         mqtt_send_sensor("charging", "false");
         ubus_notify_battery(g_battery_pct, g_is_charging);
         spawn_async("/usr/sbin/iw dev phy0-sta0 set power_save on");
@@ -2685,26 +2759,30 @@ static void process_mcu_command(const char *cmd) {
         /* Stock event 260 (0x104): Function_Resume @ 0x416c94
          * Physical resume key from STM8S - resume paused playback. */
         LOG_INFO("MCU+PLY-PLA: physical resume key");
+        g_last_activity_time = now_mono();
         ubus_notify_button("resume");
-        spawn_async("/usr/bin/player_control.sh play");
+        transport_ma_or_local("button play", "play", "MCU+PLY-PLA");
     } else if (strstr(cmd, "MCU+PLY-PUS")) {
         /* Stock event 261 (0x105): Function_Pause @ 0x416c80
          * Physical pause key from STM8S - pause active playback. */
         LOG_INFO("MCU+PLY-PUS: physical pause key");
+        g_last_activity_time = now_mono();
         ubus_notify_button("pause");
-        spawn_async("/usr/bin/player_control.sh pause");
+        transport_ma_or_local("button pause", "pause", "MCU+PLY-PUS");
     } else if (strstr(cmd, "MCU+PLY+PRV")) {
         /* Stock event 257 (0x101): Function_Prev @ 0x405e4c
          * Physical previous track key from STM8S. */
         LOG_INFO("MCU+PLY+PRV: previous track key");
+        g_last_activity_time = now_mono();
         ubus_notify_button("prev");
-        spawn_async("/usr/bin/player_control.sh prev");
+        transport_ma_or_local("button rew", "prev", "MCU+PLY+PRV");
     } else if (strstr(cmd, "MCU+PLY+NXT")) {
         /* Stock event 258 (0x102): Function_Next @ 0x405ee8
          * Physical next track key from STM8S. */
         LOG_INFO("MCU+PLY+NXT: next track key");
+        g_last_activity_time = now_mono();
         ubus_notify_button("next");
-        spawn_async("/usr/bin/player_control.sh next");
+        transport_ma_or_local("button fwd", "next", "MCU+PLY+NXT");
     } else if (strstr(cmd, "MCU+POW+OFF") || strstr(cmd, "MCU+KEY+POW:LONG")) {
         LOG_INFO("MCU reported Power Off event. Initiating graceful shutdown...");
         g_running = 0;
@@ -3110,7 +3188,7 @@ static int mcud_ubus_transport(struct ubus_context *ctx, struct ubus_object *obj
             ma_send("status - 1 tags:alKd");
             return 0;
         }
-        if (g_ma_mode == 2) ma_send("button play_pause");
+        if (g_ma_mode == 2) ma_send("button play");
         ma_send("status - 1 tags:alKd");
         LOG_INFO("Transport play sent to Music Assistant");
         return 0;
@@ -3119,10 +3197,10 @@ static int mcud_ubus_transport(struct ubus_context *ctx, struct ubus_object *obj
         return UBUS_STATUS_NOT_FOUND;
     }
 
-    if (!strcmp(cmd, "pause")) ma_send("button play_pause");
+    if (!strcmp(cmd, "pause")) ma_send("button pause");
     else if (!strcmp(cmd, "stop")) ma_send("stop");
-    else if (!strcmp(cmd, "next")) ma_send("playlist index +1");
-    else if (!strcmp(cmd, "prev")) ma_send("playlist index -1");
+    else if (!strcmp(cmd, "next")) ma_send("button fwd");
+    else if (!strcmp(cmd, "prev")) ma_send("button rew");
     else return UBUS_STATUS_INVALID_ARGUMENT;
 
     LOG_INFO("Transport %s sent to Music Assistant", cmd);
@@ -3185,71 +3263,75 @@ static void uart_read_cb(struct uloop_fd *u, unsigned int events) {
         return;
     }
 
-    if (line_pos + n < sizeof(line_buf)) {
+    if (line_pos + (size_t)n >= sizeof(line_buf)) {
+        LOG_WARN("UART line buffer overflow (pos=%zu, rx=%zd), discarding old prefix",
+                 line_pos, n);
+        size_t keep = (size_t)n < sizeof(line_buf) ? (size_t)n : sizeof(line_buf) - 1;
+        memcpy(line_buf, rx + ((size_t)n - keep), keep);
+        line_pos = keep;
+        line_buf[line_pos] = '\0';
+    } else {
         memcpy(line_buf + line_pos, rx, n);
         line_pos += n;
         line_buf[line_pos] = '\0';
+    }
 
-        /* Streaming Frame Parser for non-delimited / delimited MCU+ tokens */
-        while (line_pos > 0) {
-            char *hdr = strstr(line_buf, "MCU+");
-            if (!hdr) {
-                /* No MCU+ header in buffer, discard leading garbage */
-                line_pos = 0;
-                break;
-            }
-            if (hdr != line_buf) {
-                /* Shift buffer to align with MCU+ header */
-                size_t offset = hdr - line_buf;
-                memmove(line_buf, hdr, line_pos - offset);
-                line_pos -= offset;
-                line_buf[line_pos] = '\0';
-            }
-
-            if (line_pos < 4) break;
-
-            /* Check if there is a next MCU+ header in stream */
-            char *next_hdr = strstr(line_buf + 4, "MCU+");
-            char *delim = strpbrk(line_buf, "\r\n&");
-            size_t token_len = 0;
-
-            if (delim && (!next_hdr || delim < next_hdr)) {
-                token_len = delim - line_buf;
-            } else if (next_hdr) {
-                token_len = next_hdr - line_buf;
-            } else {
-                /* MCU frames are newline/& terminated; wait for the rest. */
-                break;
-            }
-
-            if (token_len > 0) {
-                char token[MAX_LINE_LEN];
-                if (token_len >= sizeof(token)) token_len = sizeof(token) - 1;
-                memcpy(token, line_buf, token_len);
-                token[token_len] = '\0';
-                LOG_INFO("UART RX: [%s]", token);
-
-                process_mcu_command(token);
-
-                /* Advance past delimiter if present */
-                size_t advance = token_len;
-                while (advance < line_pos && (line_buf[advance] == '\r' || line_buf[advance] == '\n' || line_buf[advance] == '&')) {
-                    advance++;
-                }
-
-                memmove(line_buf, line_buf + advance, line_pos - advance);
-                line_pos -= advance;
-                line_buf[line_pos] = '\0';
-            } else {
-                /* Delimiter at start or empty */
-                memmove(line_buf, line_buf + 1, line_pos - 1);
-                line_pos -= 1;
-                line_buf[line_pos] = '\0';
-            }
+    /* Streaming Frame Parser for non-delimited / delimited MCU+ tokens */
+    while (line_pos > 0) {
+        char *hdr = strstr(line_buf, "MCU+");
+        if (!hdr) {
+            /* No MCU+ header in buffer, discard leading garbage */
+            line_pos = 0;
+            break;
         }
-    } else {
-        LOG_WARN("UART line buffer overflow, resetting");
-        line_pos = 0;
+        if (hdr != line_buf) {
+            /* Shift buffer to align with MCU+ header */
+            size_t offset = hdr - line_buf;
+            memmove(line_buf, hdr, line_pos - offset);
+            line_pos -= offset;
+            line_buf[line_pos] = '\0';
+        }
+
+        if (line_pos < 4) break;
+
+        /* Check if there is a next MCU+ header in stream */
+        char *next_hdr = strstr(line_buf + 4, "MCU+");
+        char *delim = strpbrk(line_buf, "\r\n&");
+        size_t token_len = 0;
+
+        if (delim && (!next_hdr || delim < next_hdr)) {
+            token_len = delim - line_buf;
+        } else if (next_hdr) {
+            token_len = next_hdr - line_buf;
+        } else {
+            /* MCU frames are newline/& terminated; wait for the rest. */
+            break;
+        }
+
+        if (token_len > 0) {
+            char token[MAX_LINE_LEN];
+            if (token_len >= sizeof(token)) token_len = sizeof(token) - 1;
+            memcpy(token, line_buf, token_len);
+            token[token_len] = '\0';
+            LOG_INFO("UART RX: [%s]", token);
+
+            process_mcu_command(token);
+
+            /* Advance past delimiter if present */
+            size_t advance = token_len;
+            while (advance < line_pos && (line_buf[advance] == '\r' || line_buf[advance] == '\n' || line_buf[advance] == '&')) {
+                advance++;
+            }
+
+            memmove(line_buf, line_buf + advance, line_pos - advance);
+            line_pos -= advance;
+            line_buf[line_pos] = '\0';
+        } else {
+            /* Delimiter at start or empty */
+            memmove(line_buf, line_buf + 1, line_pos - 1);
+            line_pos -= 1;
+            line_buf[line_pos] = '\0';
+        }
     }
 }
 
