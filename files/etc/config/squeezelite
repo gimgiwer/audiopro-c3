@@ -25,11 +25,14 @@ config options 'options'
 	option dsd_over_pcm '0'
 	option ircontrol '0'
 	option server_addr '10.0.1.6'
-	# Hardware-aligned stable low-latency buffer: 3072 frames (3x 1024-frame hardware DMA periods, ~69.7ms)
+	# Hardware-aligned low-latency buffer: 3072 frames (3x 1024-frame DMA periods, ~69.7 ms).
+	# dmix refines buffer_size to [2048, 6144], so squeezelite gets 3072 frames and
+	# sets output.start_frames = 6144 frames (49152 B).
 	option alsa_params '3072:1024:24:0'
-	# Slimproto buffers: 512KB stream / 1024KB output ring
-	# Minimum outputbuf must exceed alsa.buffer_size*2 (dmix 16384*2 = 32768 frames = 262KB) + min_space (100KB)
-	option buffer_size '512:1024'
-	option stream_bufsiz '512'
-	option out_bufsiz '1024'
+	# Slimproto buffers: 256 KB stream / 256 KB output ring (~0.74 s S32_LE stereo @ 44.1 kHz).
+	# Must exceed flac min_space (204800 B) + start_frames*8 (49152 B) = 253952 B (248 KB)
+	# so MA FLAC tracks/radio start cleanly while bounding drift well under 1 s.
+	option buffer_size '256:256'
+	option stream_bufsiz '256'
+	option out_bufsiz '256'
 

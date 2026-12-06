@@ -13,7 +13,11 @@ bin:
 	mkdir -p bin
 
 bin/mcud: $(MCUD_SRC) | bin
-	$(CC) $(CFLAGS) -o $@ $< -lpthread -lmosquitto
+	@if [ -n "$(OPENWRT_BUILDROOT)" ] && [ -x tools/build_mcud.sh ]; then \
+		./tools/build_mcud.sh $< $@; \
+	else \
+		$(CC) $(CFLAGS) -o $@ $< -lasound -lmosquitto -lubus -lubox -lblobmsg_json; \
+	fi
 
 bin/aec_bridge: services/aec_bridge.c | bin
 	$(CC) $(CFLAGS) -o $@ $< -lasound -lpthread

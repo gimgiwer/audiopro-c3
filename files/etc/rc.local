@@ -5,8 +5,12 @@
 # so boot problems are unreadable by the time anyone looks.
 (sleep 30; logread > /tmp/boot.log) &
 
-# Start AirPlay metadata and artwork collector
-[ -x /usr/share/audiopro/meta_airplay.sh ] && /usr/share/audiopro/meta_airplay.sh &
+# Start AirPlay metadata and artwork collector only when AirPlay can run
+if [ -x /usr/share/audiopro/meta_airplay.sh ]; then
+	if [ "$(uci -q get profile.main.mode)" != "smarthome" ] || [ "$(uci -q get shairport-sync.@shairport-sync[0].enabled)" = "1" ]; then
+		/usr/share/audiopro/meta_airplay.sh &
+	fi
+fi
 ( sleep 20 && /etc/init.d/zram start ) &
 ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf
 
