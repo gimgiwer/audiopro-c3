@@ -151,7 +151,7 @@ start_service() {
 	logger -t 'squeezelite' "$cmdline"
 	# renice does not exist in this busybox, so procd is the only place a
 	# priority can be set at all - see the dilation table in the librespot init
-	procd_set_param nice -10
+	procd_set_param nice -12
 	# procd's default stop is TERM then KILL after 5 s, and a -9'd alsa client
 	# wedges dmix for everyone until the speaker is power-cycled. Give it room:
 	# a slow exit costs seconds, a killed one costs the whole card.
@@ -179,6 +179,7 @@ restart() {
 }
 
 service_triggers() {
-	# Trigger only on IPv4 wwan interface up event to prevent flapping on wwan6
+	# Trigger only on IPv4 wwan/lan interface up events to prevent flapping on v6
 	procd_add_interface_trigger "interface.*.up" "wwan" /etc/init.d/squeezelite start
+	procd_add_interface_trigger "interface.*.up" "lan" /etc/init.d/squeezelite start
 }

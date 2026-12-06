@@ -58,16 +58,10 @@ ma_transport() {
 	ubus call mcud transport "{\"cmd\":\"$1\"}" >/dev/null 2>&1
 }
 
-# Music Assistant owns squeezelite's transport and never reads the mixer back, so
-# muting a fader here would leave MA streaming a track it still shows as playing,
-# with the position running on. The play/pause key must not fake that: mcud
-# publishes the press as an mqtt device trigger (audiopro_c3/button/play_pause)
-# and HA turns it into media_player.media_play_pause on the MA player, which is
-# the only thing that can really stop it. An explicit pause/stop from the api or
-# an alarm is a plain local mute and stays one - it silences the speaker and MA
-# keeps its place.
-pause_squeeze()  { [ "$TOGGLING" = 1 ] && return 1; mute_ctl Squeeze; }
-resume_squeeze() { [ "$TOGGLING" = 1 ] && return 1; unmute_ctl Squeeze; }
+# Plain local mute fallback when MA CLI is unreachable or when an alarm/arbiter
+# silences the speaker without disconnecting the Slimproto stream.
+pause_squeeze()  { mute_ctl Squeeze; }
+resume_squeeze() { unmute_ctl Squeeze; }
 
 # UPnP / DLNA transport via mpc
 pause_upnp()  { mpc pause >/dev/null 2>&1 || true; }
@@ -154,7 +148,6 @@ case "$ACTION" in
 		if [ "$TARGET" = all ]; then do_resume_all; else one_target resume "$TARGET"; fi
 		;;
 	toggle)
-		TOGGLING=1
 		# If Smart Alarm or Timer is ringing, physical Play/Pause dismisses it
 		if [ -f /tmp/alarm.pid ]; then
 			/usr/bin/smart_alarm.sh stop
@@ -208,6 +201,18 @@ case "$ACTION" in
 					pause_airplay
 				fi
 				;;
+			squeeze)
+				if [ -f "$LEVEL_DIR/premute_Squeeze.level" ]; then
+					resume_squeeze
+					if [ -f "$SAVED_STATE" ]; then
+						tmp_s=$(tr ' ' '\n' < "$SAVED_STATE" | grep -vx 'squeeze' | tr '\n' ' ')
+						[ -n "$tmp_s" ] && echo "$tmp_s" > "$SAVED_STATE" || rm -f "$SAVED_STATE"
+					fi
+				else
+					pause_squeeze
+					grep -qw 'squeeze' "$SAVED_STATE" 2>/dev/null || echo -n " squeeze" >> "$SAVED_STATE"
+				fi
+				;;
 			all)
 				spotify_cmd toggle
 				mpc toggle >/dev/null 2>&1
@@ -228,6 +233,10 @@ case "$ACTION" in
 		fi
 
 		case "$current" in
+			spotify)
+				spotify_cmd "$ACTION" && exit 0
+				ma_transport "$ACTION"
+				;;
 			upnp)
 				mpc "$ACTION" >/dev/null 2>&1 && exit 0
 				;;

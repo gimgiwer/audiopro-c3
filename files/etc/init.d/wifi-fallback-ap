@@ -29,6 +29,15 @@ is_connected() {
 	return 1
 }
 
+uhttpd_disabled_by_profile() {
+	[ "$(uci -q get profile.main.mode)" = "smarthome" ] || return 1
+	local s
+	for s in $(uci -q get profile.main.disable); do
+		[ "$s" = "uhttpd" ] && return 0
+	done
+	return 1
+}
+
 enable_fallback_ap() {
 	logger -t wifi-fallback-ap "No network connectivity detected (no Ethernet, no Wi-Fi STA). Enabling Fallback AP mode..."
 	
@@ -42,7 +51,7 @@ enable_fallback_ap() {
 	# Start DHCP server for 10.10.10.254 subnet
 	/etc/init.d/dnsmasq start >/dev/null 2>&1
 
-	# Start uhttpd for web configuration portal
+	# Start uhttpd for the captive setup portal regardless of profile
 	/etc/init.d/uhttpd start >/dev/null 2>&1
 
 	logger -t wifi-fallback-ap "Fallback AP 'AudioPro-C3-Setup' active at 10.10.10.254"
@@ -58,8 +67,8 @@ disable_fallback_ap() {
 	# Reload wifi to tear down AP without disrupting STA
 	wifi reload >/dev/null 2>&1
 
-	# Stop standalone services to conserve RAM and CPU
-	/etc/init.d/uhttpd stop >/dev/null 2>&1
+	# Stop DHCP server and only stop uhttpd when profile keeps it disabled
+	uhttpd_disabled_by_profile && /etc/init.d/uhttpd stop >/dev/null 2>&1
 	/etc/init.d/dnsmasq stop >/dev/null 2>&1
 
 	logger -t wifi-fallback-ap "Fallback AP disabled. Resumed client STA mode."
