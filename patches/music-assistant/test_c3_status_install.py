@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import re
 import subprocess
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import c3_palette_install as palette
@@ -265,7 +268,7 @@ def test_owned_crash_reporter_does_not_hide_any_daemon(monkeypatch):
     monkeypatch.setattr(
         install,
         "_soloist_processes",
-        lambda: [crash(), daemon(), crash(SECOND + "/crashpad"), daemon(SECOND)],
+        lambda: ([crash(), daemon(), crash(SECOND + "/crashpad"), daemon(SECOND)], []),
     )
 
     def respond(argv, **_):
@@ -321,6 +324,173 @@ def test_unverified_crash_reporter_is_not_skipped(bad):
 def test_actual_daemon_keeps_strict_path_and_arguments(bad):
     with pytest.raises(ValueError):
         install.soloist_daemons([bad])
+
+
+@pytest.fixture
+def restricted_soloist(tmp_path, monkeypatch):
+    executable = tmp_path / "soloist" / "soloist"
+    executable.parent.mkdir()
+    executable.write_bytes(b"fixture exact Spotify release")
+    executable.chmod(0o755)
+    monkeypatch.setattr(install, "SOLOIST_BINARY", executable)
+    monkeypatch.setattr(
+        install,
+        "SOLOIST_RESTRICTED_SHA",
+        hashlib.sha256(executable.read_bytes()).hexdigest(),
+    )
+    storage = tmp_path / "spotify_connect"
+    monkeypatch.setattr(install, "SOLOIST_STORAGE", storage)
+    proc = tmp_path / "proc"
+
+    def create(pid, instance, *, crashpad=False):
+        data = storage / instance / "soloist-data"
+        data.mkdir(parents=True, exist_ok=True)
+        path = proc / str(pid)
+        path.mkdir(parents=True)
+        argv = (
+            crash(str(data / "crashpad"), str(executable))
+            if crashpad
+            else daemon(str(data), str(executable))
+        )
+        (path / "cmdline").write_bytes(("\0".join(argv) + "\0").encode())
+        (path / "comm").write_text("soloist\n")
+        (path / "stat").write_text(f"{pid} (soloist) S " + "1 " * 18 + "71 0 0\n")
+        return path, data
+
+    real_stat = Path.stat
+
+    def deny(self, *args, **kwargs):
+        if self.is_relative_to(proc) and self.name == "exe":
+            raise PermissionError(errno.EACCES, "restricted kernel proc link")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny)
+    scan = install._soloist_processes
+    monkeypatch.setattr(install, "_soloist_processes", lambda: scan(proc))
+    # Fixture data uses a disposable root, but otherwise the same path grammar.
+    real_below = install._below
+    monkeypatch.setattr(
+        install,
+        "_below",
+        lambda raw, root: real_below(raw, tmp_path if root == Path("/data") else root),
+    )
+    selected = "spotify_connect_02_00_00_00_00_42"
+    create(60, selected, crashpad=True)
+    direct, direct_data = create(61, selected)
+    _, other_data = create(62, "spotify_connect_syncgroup_fixture")
+    return NS(
+        create=create,
+        direct=direct,
+        direct_data=direct_data,
+        other_data=other_data,
+        exe=executable,
+        proc=proc,
+        real_stat=real_stat,
+        selected=selected,
+    )
+
+
+def _mock_soloist_status(monkeypatch, response=lambda *_: b'{"is_active":false}'):
+    arguments = []
+
+    def status(argv, **kwargs):
+        arguments.append(argv)
+        return subprocess.CompletedProcess(argv, 0, response(argv, kwargs))
+
+    monkeypatch.setattr(install.subprocess, "run", status)
+    return arguments
+
+
+def test_eacces_fallback_checks_every_daemon_and_still_blocks_paused_other(
+    restricted_soloist, monkeypatch
+):
+    fixture = restricted_soloist
+    calls = _mock_soloist_status(monkeypatch)
+    install.spotify_idle(FAKE_C3)
+    assert sorted(calls) == sorted(
+        [str(fixture.exe), "ctl", "now", "--json", "--data-dir", str(data)]
+        for data in (fixture.direct_data, fixture.other_data)
+    )
+    _mock_soloist_status(
+        monkeypatch,
+        lambda argv, _: (
+            b'{"is_active":true,"status":"paused"}'
+            if argv[-1] == str(fixture.other_data)
+            else b'{"is_active":false}'
+        ),
+    )
+    with pytest.raises(ValueError, match="including if paused"):
+        install.spotify_idle(FAKE_C3)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    (
+        "changed-bytes",
+        "symlink",
+        "ambiguous",
+        "other-exe",
+        "eperm",
+        "wrong-inode",
+        "noncanonical-data",
+        "noncanonical-ws",
+        "duplicate-data-option",
+    ),
+)
+def test_restricted_fallback_refuses_mismatch_without_running_ctl(
+    restricted_soloist, monkeypatch, kind
+):
+    fixture = restricted_soloist
+    if kind == "changed-bytes":
+        fixture.exe.write_bytes(b"unknown release")
+    elif kind == "symlink":
+        target = fixture.exe.with_name("untrusted")
+        fixture.exe.rename(target)
+        fixture.exe.symlink_to(target)
+    elif kind == "ambiguous":
+        fixture.create(64, "spotify_connect_syncgroup_fixture")
+    elif kind == "other-exe":
+        path = fixture.direct / "cmdline"
+        path.write_bytes(path.read_bytes().replace(b"/soloist\0", b"/other\0", 1))
+    elif kind == "noncanonical-ws":
+        path = fixture.direct / "cmdline"
+        path.write_bytes(path.read_bytes().replace(b"127.0.0.1:0\0", b"0.0.0.0:0\0"))
+    elif kind == "duplicate-data-option":
+        path = fixture.direct / "cmdline"
+        path.write_bytes(path.read_bytes() + b"--data-dir=/tmp/untrusted\0")
+    elif kind in ("eperm", "wrong-inode"):
+
+        def incorrect(self, *args, **kwargs):
+            if self.is_relative_to(fixture.proc) and self.name == "exe":
+                if kind == "eperm":
+                    raise PermissionError(errno.EPERM, "not EACCES")
+                return fixture.real_stat(self.with_name("comm"))
+            return fixture.real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", incorrect)
+    else:
+        target = fixture.direct_data.with_name("untrusted")
+        fixture.direct_data.rename(target)
+        fixture.direct_data.symlink_to(target, target_is_directory=True)
+    calls = _mock_soloist_status(monkeypatch)
+    with pytest.raises(ValueError):
+        install.spotify_idle(FAKE_C3)
+    assert calls == []
+
+
+def test_restricted_pid_generation_is_rechecked_after_native_status(
+    restricted_soloist, monkeypatch
+):
+    fixture = restricted_soloist
+
+    def replaced(*_):
+        src = fixture.direct / "stat"
+        src.write_text(src.read_text().replace("71 0 0", "72 0 0"))
+        return b'{"is_active":false}'
+
+    _mock_soloist_status(monkeypatch, replaced)
+    with pytest.raises(ValueError, match="generation changed"):
+        install.spotify_idle(FAKE_C3)
 
 
 def defective(current):
