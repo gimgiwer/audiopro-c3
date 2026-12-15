@@ -120,6 +120,9 @@ init_patch sound/squeezelite procd_append_param \
 # --- 4. root overlay -------------------------------------------------------
 mkdir -p "$OPENWRT_DIR/files"
 cp -r "$REPO_ROOT/files/." "$OPENWRT_DIR/files/"
+# Older grafts left copies which win over the mcud package at rootfs assembly.
+# Remove only these obsolete overlays, including on reused OpenWrt trees.
+rm -f "$OPENWRT_DIR/files/etc/init.d/mcud" "$OPENWRT_DIR/files/etc/config/mcud"
 # rc.d symlinks are generated at image time; shipping them breaks enable/disable
 rm -rf "$OPENWRT_DIR/files/etc/rc.d"
 say "files/ root overlay ($(find "$REPO_ROOT/files" -type f | wc -l) files)"

@@ -7,6 +7,14 @@ USE_PROCD=1
 PROG=/usr/bin/librespot
 
 start_service() {
+    # Respect the profile even if a stale boot link or explicit start bypasses
+    # profile-early. Standalone and custom lists retain the normal UCI gate.
+    if [ "$(uci -q get profile.main.mode)" = "smarthome" ]; then
+        case " $(uci -q get profile.main.disable) " in
+            *" librespot "*) return 0 ;;
+        esac
+    fi
+
     local enabled name device bitrate volume vol_ctrl dev_type disable_cache
     local mixer mixer_dev mixer_ctl dither format syscache
     local normalise norm_method norm_type norm_pregain

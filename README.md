@@ -161,10 +161,13 @@ uci commit profile
 /etc/init.d/profile start
 ```
 
-`standalone` is the factory-like set: Spotify Connect, AirPlay and the slimproto
-player side by side. `smarthome` keeps only what Music Assistant and Home
-Assistant need and stops everything in `list disable` of `/etc/config/profile` —
-by default `dbus`, `avahi-daemon`, `librespot`, `shairport-sync`.
+`standalone` enables the local Spotify Connect, AirPlay and UPnP/DLNA services
+and stops Squeezelite. `smarthome` uses Squeezelite for Music Assistant and stops
+everything in the `list disable` of `/etc/config/profile`, including those local
+renderers, D-Bus and Avahi. The early boot gate removes the inactive profile's
+start links before any renderer starts, including on the first boot of a fresh
+image. The late profile service reconciles settings, and explicit profile
+switches stop the old renderer before enabling the other path.
 
 The reason is the volume. Every source owns a fader in front of `Master`, so a
 phone that reaches librespot or AirPlay directly moves a level Music Assistant
