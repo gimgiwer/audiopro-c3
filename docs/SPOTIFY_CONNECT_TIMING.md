@@ -11,9 +11,9 @@ On 2026-12-15 Music Assistant 2.10.16 and Soloist 1.3.10.71 sent stereo 24-bit /
 - The stock commercial Spotify SDK could be told when samples actually played. The installed Soloist exposes its own position for observation, not an API for Music Assistant to send back the C3 render position. A change to MA's displayed position alone cannot adjust the phone's Spotify lyrics.
 - Keep the C3 DMA, Squeezelite, output format, and volume fixed. Test a lower PulseAudio target on the C3 Soloist process alone to see whether it changes control delay or audio stability. This is not a known fix for late lyrics. A faster audio path could make the signed error worse.
 
-## Test the current three-second crossfade first
+## Keep crossfade enabled
 
-C3 Soloist had a 3000 ms crossfade enabled. If the lyric skew appears after natural track transitions but not after selecting the track directly, first compare with **Crossfade duration** set to 0 in **Settings → Plugins → Spotify Connect**. Saving reloads both Connect targets and can interrupt playback. Restore 3 and save to revert. This does not change Spotify quality or speaker buffers. A drift that also occurs after a direct start needs a separate clock check.
+The C3 Soloist crossfade is 3000 ms and should stay enabled. The reported offset is about 0.5 s after a direct start and can reach about 3 s after playing through the playlist. These are listening estimates, not measured clock drift. Compare points within one track and around track boundaries to distinguish a steady slope from discrete jumps. A fixed per-device offset cannot correct both ends of a drift.
 
 ## Repeat the comparison
 
