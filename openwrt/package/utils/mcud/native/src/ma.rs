@@ -64,6 +64,50 @@ pub struct MaStatus {
     pub artwork_url: Option<String>,
 }
 
+#[cfg(feature = "album-palette")]
+enum PaletteFeed {
+    Legacy(palette::Client),
+    Push(palette::PushClient),
+}
+
+#[cfg(feature = "album-palette")]
+impl PaletteFeed {
+    fn suspend_source(&mut self) {
+        match self {
+            Self::Legacy(client) => client.revoke(),
+            Self::Push(client) => client.suspend_source(),
+        }
+    }
+
+    fn disconnected(&mut self) {
+        match self {
+            Self::Legacy(client) => client.revoke(),
+            Self::Push(client) => client.disconnected(),
+        }
+    }
+
+    fn take(&mut self) -> Option<palette::Packet> {
+        match self {
+            Self::Legacy(client) => client.take(),
+            Self::Push(client) => client.take(),
+        }
+    }
+
+    fn failed_send(&mut self) {
+        match self {
+            Self::Legacy(client) => client.failed_send(),
+            Self::Push(client) => client.failed_send(),
+        }
+    }
+
+    fn receive(&mut self, now: Instant, line: &[u8]) -> Option<palette::Line> {
+        match self {
+            Self::Legacy(client) => client.receive(now, line),
+            Self::Push(client) => client.receive(now, line),
+        }
+    }
+}
+
 pub struct MaClient {
     host: String,
     port: u16,
@@ -82,7 +126,7 @@ pub struct MaClient {
     discard_line: bool,
     tx: VecDeque<u8>,
     #[cfg(feature = "album-palette")]
-    palette: Option<palette::Client>,
+    palette: Option<PaletteFeed>,
     // A partial TCP line must finish before normal commands. No complete
     // palette frame ever occupies the ordinary control queue.
     #[cfg(feature = "album-palette")]
@@ -143,19 +187,34 @@ impl MaClient {
 
     #[cfg(feature = "album-palette")]
     pub(crate) fn set_palette(&mut self, client: palette::Client) {
-        self.palette = Some(client);
+        self.palette = Some(PaletteFeed::Legacy(client));
+    }
+
+    #[cfg(feature = "album-palette")]
+    pub(crate) fn set_palette_push(&mut self, client: palette::PushClient) {
+        self.palette = Some(PaletteFeed::Push(client));
     }
 
     #[cfg(feature = "album-palette")]
     pub(crate) fn revoke_palette(&mut self) {
         if let Some(client) = &mut self.palette {
-            client.revoke();
+            client.suspend_source();
+        }
+    }
+
+    #[cfg(feature = "album-palette")]
+    pub(crate) fn palette_feed(&self) -> &'static str {
+        match &self.palette {
+            None => "off",
+            Some(PaletteFeed::Legacy(_)) => "legacy",
+            Some(PaletteFeed::Push(client)) if client.subscribed() => "push",
+            Some(PaletteFeed::Push(_)) => "waiting",
         }
     }
 
     #[cfg(feature = "album-palette")]
     pub(crate) fn take_palette(&mut self) -> Option<palette::Packet> {
-        self.palette.as_mut().and_then(palette::Client::take)
+        self.palette.as_mut().and_then(PaletteFeed::take)
     }
 
     #[cfg(feature = "album-palette")]
@@ -167,11 +226,12 @@ impl MaClient {
         } else {
             None
         };
-        if let Some(line) = self
-            .palette
-            .as_mut()
-            .and_then(|client| client.tick(now, player, available))
-        {
+        let event_player =
+            player.filter(|_| matches!(self.subscription, Some(Subscription::Live { .. })));
+        if let Some(line) = self.palette.as_mut().and_then(|feed| match feed {
+            PaletteFeed::Legacy(client) => client.tick(now, player, available),
+            PaletteFeed::Push(client) => client.tick(now, event_player, available),
+        }) {
             self.send_palette(line);
         }
     }
@@ -430,7 +490,9 @@ impl MaClient {
                     if !self.discard_line && !self.rx.is_empty() {
                         let line = std::mem::take(&mut self.rx);
                         #[cfg(feature = "album-palette")]
-                        if palette::Client::is_reply(&line) {
+                        if palette::Client::is_reply(&line)
+                            || palette::PushClient::is_message(&line)
+                        {
                             if let Some(reply) =
                                 self.palette.as_mut().and_then(|p| p.receive(now, &line))
                             {
@@ -484,7 +546,9 @@ impl MaClient {
         #[cfg(feature = "album-palette")]
         {
             self.palette_tail = None;
-            self.revoke_palette();
+            if let Some(client) = &mut self.palette {
+                client.disconnected();
+            }
         }
         self.next_retry = now + self.retry;
         self.retry = (self.retry * 2).min(RETRY_MAX);
@@ -603,6 +667,12 @@ impl MaClient {
                     EventSnapshot::Invalid => Ok(None),
                     EventSnapshot::Status(status) => {
                         self.power = status.power;
+                        #[cfg(feature = "album-palette")]
+                        if let Some(PaletteFeed::Push(client)) = &mut self.palette {
+                            client.playback(
+                                status.power != Some(false) && status.mode == Some(MaMode::Play),
+                            );
+                        }
                         self.retry = RETRY_MIN;
                         self.subscription = Some(Subscription::Live {
                             seq,

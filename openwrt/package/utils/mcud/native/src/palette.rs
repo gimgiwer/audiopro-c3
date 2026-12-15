@@ -1,4 +1,8 @@
-//! Opt-in c3pal1: authenticate exactly one palette snapshot over untrusted LMS TCP.
+//! Optional palette protocols over the existing LMS TCP connection.
+
+#[path = "palette_push.rs"]
+mod push;
+pub(crate) use push::PushClient;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -111,9 +115,13 @@ impl Key {
     }
 
     fn mac(&self, phase: &[u8], client: &Nonce, extra: &[u8]) -> Hmac<Sha256> {
+        self.mac_in(DOMAIN, phase, client, extra)
+    }
+
+    fn mac_in(&self, domain: &[u8], phase: &[u8], client: &Nonce, extra: &[u8]) -> Hmac<Sha256> {
         // SHA-256 HMAC supports every key size; ours is always exactly 32 B.
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("fixed HMAC key size");
-        mac.update(DOMAIN);
+        mac.update(domain);
         mac.update(phase);
         mac.update(b"\0");
         mac.update(&self.player);
@@ -137,8 +145,17 @@ pub(crate) struct Line {
 
 impl Line {
     fn make(letter: u8, prefix: &[u8], tag: &Proof) -> Self {
+        Self::with_prefix(b"c3pal1 ", letter, prefix, tag)
+    }
+
+    fn with_prefix(
+        protocol: &[u8; LINE_PREFIX.len()],
+        letter: u8,
+        prefix: &[u8],
+        tag: &Proof,
+    ) -> Self {
         let mut raw = [0; MSG];
-        raw[..LINE_PREFIX.len()].copy_from_slice(LINE_PREFIX);
+        raw[..LINE_PREFIX.len()].copy_from_slice(protocol);
         let start = LINE_PREFIX.len();
         raw[start] = letter;
         let mut end = start + 1;

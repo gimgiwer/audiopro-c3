@@ -28,6 +28,7 @@ fn main() -> std::process::ExitCode {
     let result = config::Config::parse(std::env::args_os().skip(1)).and_then(|cfg| {
         run(cfg
             .with_ma_event_status(std::env::var_os("MCUD_MA_EVENT_STATUS").as_deref())
+            .with_ma_palette_push(std::env::var_os("MCUD_MA_PALETTE_PUSH").as_deref())
             .with_ma_panel_presets(std::env::var_os("MCUD_MA_PANEL_PRESETS").as_deref())
             .with_standalone_preset_rpc(std::env::var_os("MCUD_STANDALONE_PRESET_RPC").as_deref()))
     });

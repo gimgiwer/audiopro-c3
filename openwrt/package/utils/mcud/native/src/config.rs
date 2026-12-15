@@ -21,6 +21,7 @@ pub(crate) struct Config {
     pub ma_step: i32,
     pub ma_owns: bool,
     pub ma_event_status: bool,
+    pub ma_palette_push: bool,
     pub ma_panel_presets: u8,
     pub standalone_preset_rpc: bool,
 }
@@ -47,6 +48,7 @@ impl Default for Config {
             ma_step: 5,
             ma_owns: false,
             ma_event_status: false,
+            ma_palette_push: false,
             ma_panel_presets: 0,
             standalone_preset_rpc: false,
         }
@@ -56,6 +58,11 @@ impl Default for Config {
 impl Config {
     pub fn with_ma_event_status(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
         self.ma_event_status = self.ma_owns && setting.is_some_and(|s| s == "1");
+        self
+    }
+
+    pub fn with_ma_palette_push(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
+        self.ma_palette_push = setting.is_some_and(|s| s == "1");
         self
     }
 

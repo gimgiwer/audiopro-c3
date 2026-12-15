@@ -202,38 +202,42 @@ fn monotonic_ns() -> Option<u64> {
     )
 }
 
-fn wifi_source() -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Generation(libc::dev_t, libc::ino_t, libc::time_t, libc::c_long);
+
+fn generation(info: &libc::stat) -> Generation {
+    Generation(info.st_dev, info.st_ino, info.st_ctime, info.st_ctime_nsec)
+}
+
+fn wifi_source() -> Option<Generation> {
     // SAFETY: fixed mcud path; do not follow links or wait on special files.
-    let Some(fd) = Fd::new(unsafe {
+    let fd = Fd::new(unsafe {
         libc::open(
             SOURCE.as_ptr(),
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
         )
-    }) else {
-        return false;
-    };
-    let Some(info) = stat(&fd) else {
-        return false;
-    };
+    })?;
+    let info = stat(&fd)?;
     // SAFETY: geteuid reads process metadata only.
     if info.st_uid != unsafe { libc::geteuid() }
         || info.st_mode & libc::S_IFMT != libc::S_IFREG
         || info.st_mode & 0o777 != 0o600
     {
-        return false;
+        return None;
     }
     let mut source = [0_u8; 2];
     // SAFETY: valid read buffer, with room to detect trailing bytes.
     let size = unsafe { libc::read(fd.0, source.as_mut_ptr().cast(), source.len()) };
     if size != 1 || source[0] != b'W' {
-        return false;
+        return None;
     }
     // SAFETY: the live fd is ours. Only a conflicting exclusive lease counts
     // as active; an acquired lock or any other failure rejects a stale record.
-    unsafe {
+    let held = unsafe {
         libc::flock(fd.0, libc::LOCK_SH | libc::LOCK_NB) != 0
             && *libc::__errno_location() == libc::EWOULDBLOCK
-    }
+    };
+    held.then(|| generation(&info))
 }
 
 fn wait_ms(pending: i32) -> i32 {
@@ -242,7 +246,7 @@ fn wait_ms(pending: i32) -> i32 {
 }
 
 #[cfg(feature = "album-palette")]
-fn palette_provisioned() -> bool {
+fn palette_key() -> Option<Generation> {
     let mut info = MaybeUninit::uninit();
     // SAFETY: fixed pathname, fstatat initializes info only on success.
     if unsafe {
@@ -254,14 +258,15 @@ fn palette_provisioned() -> bool {
         )
     } != 0
     {
-        return false;
+        return None;
     }
     // SAFETY: fstatat above succeeded; the relay never reads the key.
     let info = unsafe { info.assume_init() };
-    info.st_uid == 0
+    (info.st_uid == 0
         && info.st_mode & libc::S_IFMT == libc::S_IFREG
         && info.st_mode & 0o777 == 0o600
-        && info.st_size == 78
+        && info.st_size == 78)
+        .then(|| generation(&info))
 }
 
 #[cfg(feature = "album-palette")]
@@ -281,10 +286,25 @@ fn send(udp: &Fd, frame: &[u8]) -> bool {
     }) == frame.len() as isize
 }
 
+#[cfg(feature = "album-palette")]
+fn track_generation(
+    palette: &mut crate::palette::Palette,
+    saved: &mut Option<Generation>,
+    current: Option<Generation>,
+) -> bool {
+    if *saved != current || current.is_none() {
+        palette.revoke();
+        *saved = current;
+    }
+    current.is_some()
+}
+
 fn run(input: &Ingress, udp: &Fd) -> Option<()> {
     let mut relay = Relay::default();
     #[cfg(feature = "album-palette")]
     let mut palette = crate::palette::Palette::default();
+    #[cfg(feature = "album-palette")]
+    let (mut source, mut key) = (None, None);
     let mut fd = libc::pollfd {
         fd: input.socket.0,
         events: libc::POLLIN,
@@ -326,7 +346,10 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
                     relay.accept(&packet[..LEN], now);
                 }
                 #[cfg(feature = "album-palette")]
-                if got == crate::palette::LEN as isize {
+                if got == crate::palette::LEN as isize
+                    && track_generation(&mut palette, &mut source, wifi_source())
+                    && track_generation(&mut palette, &mut key, palette_key())
+                {
                     palette.accept(packet, now);
                 }
             }
@@ -334,9 +357,10 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
         let now = monotonic_ns()?;
         relay.forward(now, |frame| {
             // Gate each eligible vector (<=50/s), never read from the PCM callback.
-            if !wifi_source() {
-                #[cfg(feature = "album-palette")]
-                palette.revoke();
+            let live = wifi_source();
+            #[cfg(feature = "album-palette")]
+            track_generation(&mut palette, &mut source, live);
+            if live.is_none() {
                 return false;
             }
             let sent = send(udp, frame);
@@ -347,9 +371,12 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
             sent
         });
         #[cfg(feature = "album-palette")]
-        palette.forward(now, |frame| {
-            palette_provisioned() && wifi_source() && send(udp, frame)
-        });
+        if palette.has_pending()
+            && track_generation(&mut palette, &mut source, wifi_source())
+            && track_generation(&mut palette, &mut key, palette_key())
+        {
+            palette.forward(now, |frame| send(udp, frame));
+        }
     }
     Some(())
 }
@@ -401,7 +428,7 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     let Some(udp) = destination(ip, port) else {
         return fail(b"c3-dbat-relay: UDP destination unavailable\n");
     };
-    if !wifi_source() {
+    if wifi_source().is_none() {
         note(b"c3-dbat-relay: no confirmed Wi-Fi from Rust mcud; output gated\n");
     }
     if run(&input, &udp).is_some() {
