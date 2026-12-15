@@ -120,13 +120,45 @@ strict test, point `MA_FIXTURE` to an unmodified fixture with the Spotify and
 Soloist provider sources along with the player and CLI modules.
 The old volume/preset installers will intentionally reject this different
 provider digest. **Do not bypass their guards or reuse them to deploy this.**
-Preserve the previous **v2 volume provider**, not its stock backup, on any
-future palette rollback. A separate verified installation/rollback path and
-on-device testing are still needed.
+
+## Separate version-pinned installer
+
+The read-only gate for the actual add-on is:
+
+```sh
+python3.14 patches/music-assistant/c3_palette_install.py --check
+```
+
+It reports the full running container ID, verifies versions and byte digests,
+and does not restart or write. `--apply --stage <verified offline output>`
+and `--rollback` both require `--expect-container-id <full ID from check>`.
+The installer accepts only the pinned stage for the deployed **transport and
+v2 volume** stack. It creates a separate protected original provider backup
+under MA's persistent `/data`, preserves the volume-v2 bytes and original
+provider permissions, and takes the same package-directory lock as the old
+installers. The two helpers are inserted before the provider; a recognized
+interrupted stage can be rolled back, and unknown bytes are never overwritten.
+Rollback restores the exact former **volume-v2 provider**, not its stock
+backup, before removing only the verified helper files. Existing Spotify,
+transport and other companion sources are read for digest checks and never
+written. No settings, pairing material, or HA files are read or written.
+
+By default apply/rollback only changes disk: it does not claim that MA loaded
+the result. Only add `--restart-quiet-window-confirmed` after confirming all
+MA playback is idle and agreeing to a brief interruption. It restarts only on
+an actual provider byte change and only the same ID and running generation.
+A no-op or helpers-only cleanup does not restart. If a separate earlier action
+left disk and running code out of sync, arrange an independent verified
+quiet-window restart; re-running an idempotent install is not a restart
+command. An unconfirmed restart gets at most one disk check, never an
+automatic retry. MA HTTP, direct C3 reconnect and actual behavior still
+require separate validation.
 
 The tests use disposable localhost TCP, exact upstream parser/dispatcher,
 staged provider startup, and existing volume/physical Play/Pause callbacks
 with synthetic models and test credentials. They exercise noise, wrong
 target/key, JSON, changed source, replay, expiry, reconnect, signed clear,
 revocation between challenge and fetch, and cross-language HMAC vectors. No
-real playback or device actuation occurs.
+real playback or device actuation occurs. The installer tests use disposable
+snapshots and mocked SSH: changed sources, interrupted writes, rollback and
+restart decisions are exercised without stopping any service.
