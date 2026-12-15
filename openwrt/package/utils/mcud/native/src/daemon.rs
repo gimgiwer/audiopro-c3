@@ -11,7 +11,9 @@ use crate::ma::{MaClient, MaMode, MaStatus};
 use crate::mixer::Mixer;
 use crate::mqtt::{self, Mqtt};
 use crate::os::{Fifo, Uart, Watchdog};
-use crate::panel::{Action, BatteryAlert, Panel, Snapshot, Source, Transport};
+use crate::panel::{
+    Action, BatteryAlert, Panel, PanelPresetRoute, Snapshot, Source, Transport, panel_preset_route,
+};
 use crate::source_lease::SourceLease;
 use crate::ubus::{self, Arg, Reply, Rpc, Ubus};
 
@@ -601,6 +603,25 @@ impl Daemon {
         self.spawn("/usr/bin/audiopro_preset_handler.sh", &[&n.to_string()]);
     }
 
+    fn panel_preset(&mut self, n: u8) {
+        match panel_preset_route(
+            n,
+            self.cfg.ma_panel_presets,
+            self.cfg.ma_owns,
+            self.panel.confirmed_source(),
+        ) {
+            PanelPresetRoute::MusicAssistant(command) => {
+                // No local/MQTT fallback, no wake/volume change, no queued retry.
+                // KEY+RDY still only acknowledges receipt of a physical key.
+                if self.ma.connected() && self.ma.player_id().is_some() {
+                    self.ma_send(command);
+                }
+            }
+            PanelPresetRoute::Legacy => self.preset(n, true),
+            PanelPresetRoute::Ignore => {}
+        }
+    }
+
     fn frame(&mut self, frame: &[u8], now: Instant) {
         let old = self.panel.source;
         let old_confirmed = self.panel.confirmed_source();
@@ -645,7 +666,7 @@ impl Daemon {
                 Action::Transport(op) => {
                     self.transport(op, true);
                 }
-                Action::Preset(n) => self.preset(n, true),
+                Action::Preset(n) => self.panel_preset(n),
                 Action::Charge(state) => {
                     self.sensor("charging", if state { "true" } else { "false" });
                     self.effects.push(Event::Battery);

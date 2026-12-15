@@ -1,0 +1,197 @@
+"""QEMU/PTTY test; only run in the namespace set up by test_mcud_ma_panel_wire.sh."""
+
+import json
+import os
+import pty
+import select
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+PLAYER = b"02:00:00:00:00:42"
+QEMU = [
+    "/usr/bin/qemu-mipsel-static",
+    "-B",
+    "0x1000000000",
+    "-R",
+    "0x80000000",
+    "-L",
+    "/rt",
+    "-E",
+    "LD_LIBRARY_PATH=/rt/lib:/rt/usr/lib",
+    "/candidate",
+]
+SERIAL = Path("/dev/ttyS0")
+LEGACY = Path("/tmp/legacy-panel-preset")
+FIFO = Path("/tmp/mcu_cmd_fifo")
+
+
+def collect(fd: int, duration: float) -> bytes:
+    until = time.monotonic() + duration
+    output = bytearray()
+    while (left := until - time.monotonic()) > 0 and select.select([fd], [], [], left)[
+        0
+    ]:
+        chunk = os.read(fd, 4096)
+        assert chunk, "stream closed early"
+        output.extend(chunk)
+    return bytes(output)
+
+
+def wait_for(fd: int, expected: bytes, duration: float = 2.0) -> None:
+    result = collect(fd, duration)
+    assert expected in result, (expected, result)
+
+
+def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
+    master, slave = pty.openpty()
+    SERIAL.symlink_to(os.ttyname(slave))
+    FIFO.unlink(missing_ok=True)
+    LEGACY.unlink(missing_ok=True)
+    env = dict(os.environ)
+    env.pop("MCUD_MA_PANEL_PRESETS", None)
+    if enabled:
+        env["MCUD_MA_PANEL_PRESETS"] = "2"
+    evidence = {}
+    try:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(4)
+            args = ["-m", "-A", "127.0.0.1", "-Q", str(listener.getsockname()[1])]
+            if owns_ma:
+                args.append("-o")
+            with subprocess.Popen(
+                [*QEMU, *args],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ) as daemon:
+                try:
+                    peer, _ = listener.accept()
+                    with peer:
+
+                        def press(
+                            frame: bytes,
+                            uart_reply: bytes,
+                            commands: list[bytes],
+                            legacy: list[str],
+                            test: str,
+                        ) -> None:
+                            os.write(master, frame)
+                            wait_for(master, uart_reply, 0.19)
+                            lines = collect(peer.fileno(), 0.18).splitlines()
+                            actual = [
+                                line
+                                for line in lines
+                                if line != b"players 0 100"
+                                and not any(
+                                    suffix in line
+                                    for suffix in (
+                                        b" status - 1 tags:alKd",
+                                        b" mixer volume ?",
+                                    )
+                                )
+                            ]
+                            assert actual == commands, (frame, actual, commands)
+                            recorded = (
+                                LEGACY.read_text().splitlines()
+                                if LEGACY.exists()
+                                else []
+                            )
+                            assert recorded == legacy, (frame, recorded, legacy)
+                            evidence[test] = [line.decode() for line in actual]
+                            LEGACY.unlink(missing_ok=True)
+
+                        wait_for(peer.fileno(), b"players 0 100\n", 0.19)
+                        if enabled and owns_ma:
+                            os.write(master, b"MCU+M2S+011\nMCU+PLM+000\n")
+                            press(
+                                b"MCU+KEY+002\n", b"AXX+KEY+RDY\n", [], [], "unresolved"
+                            )
+                            # Invalidate confirmation while leaving the Wi-Fi placeholder.
+                            os.write(master, b"MCU+PLM+999\n")
+                        peer.sendall(
+                            b"players 0 100 count%3A1 playerid%3A"
+                            + PLAYER.replace(b":", b"%3A")
+                            + b" ip%3A127.0.0.1%3A2345\n"
+                        )
+                        wait_for(peer.fileno(), b"status - 1 tags:alKd\n", 1.15)
+                        peer.sendall(
+                            PLAYER + b" status - 1 tags:alKd power%3A0 mode%3Astop "
+                            b"mixer%20volume%3A25\n"
+                        )
+                        if enabled and owns_ma:
+                            press(
+                                b"MCU+KEY+002\n",
+                                b"AXX+KEY+RDY\n",
+                                [],
+                                [],
+                                "unconfirmed_start",
+                            )
+                            os.write(master, b"MCU+PLM+000\n")
+                            press(
+                                b"MCU+KEY+002\n",
+                                b"AXX+KEY+RDY\n",
+                                [PLAYER + b" button c3_preset_2"],
+                                [],
+                                "native",
+                            )
+                            press(
+                                b"MCU+KEY+001\n",
+                                b"AXX+KEY+RDY\n",
+                                [],
+                                ["1"],
+                                "other_slot",
+                            )
+                            press(b"MCU+PRE+002\n", b"AXX+PRE+FF2\n", [], [], "hold")
+                            os.write(master, b"MCU+M2S+012\n")
+                            press(
+                                b"MCU+KEY+002\n",
+                                b"AXX+KEY+RDY\n",
+                                [],
+                                [],
+                                "unconfirmed_switch",
+                            )
+                            os.write(master, b"MCU+PLM+006\n")
+                            time.sleep(0.10)
+                            press(
+                                b"MCU+KEY+002\n",
+                                b"AXX+KEY+RDY\n",
+                                [],
+                                ["2"],
+                                "bluetooth",
+                            )
+                            os.write(master, b"MCU+M2S+013\nMCU+PLM+005\n")
+                            time.sleep(0.10)
+                            press(b"MCU+KEY+002\n", b"AXX+KEY+RDY\n", [], ["2"], "aux")
+                        else:
+                            press(
+                                b"MCU+KEY+002\n",
+                                b"AXX+KEY+RDY\n",
+                                [],
+                                ["2"],
+                                "not_owned" if enabled else "default",
+                            )
+                finally:
+                    daemon.terminate()
+                    assert daemon.wait(timeout=2) == 0
+    finally:
+        SERIAL.unlink()
+        os.close(slave)
+        os.close(master)
+    return evidence
+
+
+if __name__ == "__main__":
+    print(
+        json.dumps(
+            {
+                **exercise(enabled=True, owns_ma=True),
+                **exercise(enabled=False, owns_ma=True),
+                **exercise(enabled=True, owns_ma=False),
+            },
+            sort_keys=True,
+        )
+    )
