@@ -28,6 +28,8 @@
 #include <libubox/blobmsg_json.h>
 #include <libubus.h>
 
+#include "uart.h"
+
 #define SERIAL_PORT          "/dev/ttyS0"
 #define CMD_FIFO_PATH        "/tmp/mcu_cmd_fifo"
 #define BAUD_RATE            B57600
@@ -131,6 +133,7 @@ static int  g_sound_prompts_enabled = 0; /* 0 = Disabled to avoid ALSA audio sin
 static int  g_is_playing = 0;        /* 1 = Audio stream running, 0 = Stopped */
 static time_t g_last_activity_time = 0;
 static int64_t g_last_button_ms = 0;
+static int64_t g_last_toggle_ms = 0;
 
 static time_t g_mcu_link_ts = 0;      /* when we last ran the MCU handshake */
 static int  g_mcu_vol = -1;           /* the MCU's own volume counter, as last reported */
@@ -2391,14 +2394,14 @@ static int uart_init(void) {
 static void adopt_audio_source(int source) {
     if (source < 0 || source > 2 || source == g_current_source) return;
 
+    /* A raw "pause 1" stops only SlimClient and leaves Spotify playing. */
+    if (g_current_source == 0 && g_ma_mode == 1 && ma_has_transport()) {
+        if (ma_send("button pause") == 0) ma_send("status - 1 tags:alKd");
+    }
+
     g_current_source = source;
     g_last_activity_time = now_mono();
     const char *src_name = get_source_name(g_current_source);
-
-    /* Pause Music Assistant if user switched away from Wi-Fi (I2S) */
-    if (source != 0 && ma_has_transport()) {
-        ma_send("pause 1");
-    }
 
     mqtt_send_sensor("source", src_name);
     ubus_notify_source(src_name);
@@ -2588,17 +2591,13 @@ static void process_mcu_command(const char *cmd) {
         return;
     }
 
-    /* MCU+PLY+PUS is the play/pause key on this fw, so it needs the debounce too -
-     * a bounce on a toggle cancels itself out and the press looks like it was lost */
-    if (strstr(cmd, "MCU+KEY+") || strstr(cmd, "MCU+PLY+PUS")) {
-        /* Mechanical Debounce only for hardware button presses */
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        int64_t now_ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-        if ((now_ms - g_last_button_ms) < BUTTON_DEBOUNCE_MS) {
-            return;
-        }
-        g_last_button_ms = now_ms;
+    /* A preset press must not swallow a toggle. Both play/pause aliases bounce together. */
+    bool toggle = strstr(cmd, "MCU+PLY+PUS") || strstr(cmd, "MCU+KEY+PLPA");
+    if (toggle || strstr(cmd, "MCU+KEY+")) {
+        int64_t *last_ms = toggle ? &g_last_toggle_ms : &g_last_button_ms;
+        int64_t now_ms = mono_ms();
+        if (*last_ms && now_ms - *last_ms < BUTTON_DEBOUNCE_MS) return;
+        *last_ms = now_ms;
         g_last_activity_time = now_mono();
     }
 
@@ -2608,14 +2607,14 @@ static void process_mcu_command(const char *cmd) {
     } else if (strstr(cmd, "MCU+KEY+VOL-")) {
         adjust_user_volume(-1);
         ubus_notify_button("vol_down");
-    } else if (strstr(cmd, "MCU+PLY+PUS") || strstr(cmd, "MCU+KEY+PLPA")) {
+    } else if (toggle) {
         /* MCU+PLY+PUS, with a plus, is what the panel key really sends here: two
          * presses in a row both came back PUS, so the MCU keeps no play state and
          * this is a bare toggle, not the pause half of a pair. Stock's own pause
          * event is MCU+PLY-PUS with a minus, handled further down and never seen. */
         mqtt_send_button("play_pause");
         ubus_notify_button("play_pause");
-        transport_toggle();
+        if (g_current_source == 0) transport_toggle();
     } else if (!strncmp(cmd, "MCU+KEY+", 8) && isdigit((unsigned char)cmd[8])) {
         /* Short press on playlist key 1-4, and the only MCU+KEY+ the panel really
          * sends: the VOL+/VOL-/PLPA/SRC forms above and below come from stock's own
@@ -3252,9 +3251,7 @@ static int ubus_init_service(void) {
 
 static void uart_read_cb(struct uloop_fd *u, unsigned int events) {
     (void)events;
-    static char line_buf[MAX_LINE_LEN * 2];
-    static size_t line_pos = 0;
-
+    static struct mcud_uart reader;
     char rx[READ_BUF_SIZE];
     ssize_t n = read(u->fd, rx, sizeof(rx));
     if (n <= 0) {
@@ -3263,74 +3260,10 @@ static void uart_read_cb(struct uloop_fd *u, unsigned int events) {
         return;
     }
 
-    if (line_pos + (size_t)n >= sizeof(line_buf)) {
-        LOG_WARN("UART line buffer overflow (pos=%zu, rx=%zd), discarding old prefix",
-                 line_pos, n);
-        size_t keep = (size_t)n < sizeof(line_buf) ? (size_t)n : sizeof(line_buf) - 1;
-        memcpy(line_buf, rx + ((size_t)n - keep), keep);
-        line_pos = keep;
-        line_buf[line_pos] = '\0';
-    } else {
-        memcpy(line_buf + line_pos, rx, n);
-        line_pos += n;
-        line_buf[line_pos] = '\0';
-    }
-
-    /* Streaming Frame Parser for non-delimited / delimited MCU+ tokens */
-    while (line_pos > 0) {
-        char *hdr = strstr(line_buf, "MCU+");
-        if (!hdr) {
-            /* No MCU+ header in buffer, discard leading garbage */
-            line_pos = 0;
-            break;
-        }
-        if (hdr != line_buf) {
-            /* Shift buffer to align with MCU+ header */
-            size_t offset = hdr - line_buf;
-            memmove(line_buf, hdr, line_pos - offset);
-            line_pos -= offset;
-            line_buf[line_pos] = '\0';
-        }
-
-        if (line_pos < 4) break;
-
-        /* Check if there is a next MCU+ header in stream */
-        char *next_hdr = strstr(line_buf + 4, "MCU+");
-        char *delim = strpbrk(line_buf, "\r\n&");
-        size_t token_len = 0;
-
-        if (delim && (!next_hdr || delim < next_hdr)) {
-            token_len = delim - line_buf;
-        } else if (next_hdr) {
-            token_len = next_hdr - line_buf;
-        } else {
-            /* MCU frames are newline/& terminated; wait for the rest. */
-            break;
-        }
-
-        if (token_len > 0) {
-            char token[MAX_LINE_LEN];
-            if (token_len >= sizeof(token)) token_len = sizeof(token) - 1;
-            memcpy(token, line_buf, token_len);
-            token[token_len] = '\0';
-            LOG_INFO("UART RX: [%s]", token);
-
-            process_mcu_command(token);
-
-            /* Advance past delimiter if present */
-            size_t advance = token_len;
-            while (advance < line_pos && (line_buf[advance] == '\r' || line_buf[advance] == '\n' || line_buf[advance] == '&')) {
-                advance++;
-            }
-
-            memmove(line_buf, line_buf + advance, line_pos - advance);
-            line_pos -= advance;
-            line_buf[line_pos] = '\0';
-        } else {
-            /* Delimiter at start or empty */
-            memmove(line_buf, line_buf + 1, line_pos - 1);
-            line_pos -= 1;
-            line_buf[line_pos] = '\0';
+    for (ssize_t i = 0; i < n; i++) {
+        if (mcud_uart_push(&reader, (uint8_t)rx[i])) {
+            LOG_INFO("UART RX: [%s]", reader.frame);
+            process_mcu_command(reader.frame);
         }
     }
 }
