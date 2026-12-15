@@ -237,3 +237,87 @@ def test_remote_payload_compiles_and_no_secret(current):
     compile(data, "<trusted bundle>", "exec")
     assert b"unrelated placeholder" not in data
     assert b"untouched fixture setting" not in data
+
+
+FAKE_C3 = "02:00:00:00:00:42"
+SOLOIST = "/data/soloist-test/soloist"
+DIRECT = "/data/spotify_connect/spotify_connect_02_00_00_00_00_42/soloist-data"
+SECOND = "/data/spotify_connect/spotify_connect_02_00_00_00_00_84/soloist-data"
+
+
+def daemon(path=DIRECT, exe=SOLOIST):
+    return [exe, "--data-dir", path, "--ws", "127.0.0.1:0"]
+
+
+def crash(path=DIRECT + "/crashpad", exe=SOLOIST):
+    return [
+        exe,
+        "--type=crashpad-handler",
+        f"--database={path}",
+        f"--metrics-dir={path}",
+    ]
+
+
+def test_owned_crash_reporter_does_not_hide_any_daemon(monkeypatch):
+    # The helper can occur first in /proc; it never replaces the parent probe.
+    calls = []
+    active = False
+    monkeypatch.setattr(
+        install,
+        "_soloist_processes",
+        lambda: [crash(), daemon(), crash(SECOND + "/crashpad"), daemon(SECOND)],
+    )
+
+    def respond(argv, **_):
+        calls.append(argv)
+        state = (
+            b'{"is_active":true,"status":"paused"}'
+            if active and argv[-1] == SECOND
+            else b'{"is_active":false,"status":"paused"}'
+        )
+        return subprocess.CompletedProcess(argv, 0, state)
+
+    monkeypatch.setattr(install.subprocess, "run", respond)
+    install.spotify_idle(FAKE_C3)
+    expected = [daemon()[-3], daemon(SECOND)[-3]]
+    assert [a[-1] for a in calls] == expected == [DIRECT, SECOND]
+    assert all(a[1:4] == ["ctl", "now", "--json"] for a in calls)
+    active = True
+    with pytest.raises(ValueError, match="including if paused"):
+        install.spotify_idle(FAKE_C3)
+    assert [a[-1] for a in calls] == expected * 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    (
+        crash(""),
+        crash("soloist-data/crashpad"),
+        crash(
+            SECOND + "/crashpad"
+        ),  # Same shape and executable, no parent owns this directory.
+        crash(
+            exe="/data/another-release/soloist"
+        ),  # A different executable cannot claim it.
+        crash() + ["--database=" + DIRECT + "/crashpad"],
+        crash()[:3]
+        + ["--database=" + DIRECT + "/crashpad"],  # Two database args, no metrics.
+        crash()[:3] + ["--metrics-dir=" + SECOND + "/crashpad"],
+        crash() + ["--data-dir=" + DIRECT],
+        crash() + ["--ws", "127.0.0.1:0"],
+        crash() + ["--type=crashpad-handler"],
+        crash(DIRECT + "/x/../crashpad"),
+    ),
+)
+def test_unverified_crash_reporter_is_not_skipped(bad):
+    with pytest.raises(ValueError):
+        install.soloist_daemons([daemon(), bad])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    (daemon(""), daemon("relative"), daemon()[:-3], daemon() + ["--data-dir", SECOND]),
+)
+def test_actual_daemon_keeps_strict_path_and_arguments(bad):
+    with pytest.raises(ValueError):
+        install.soloist_daemons([bad])
