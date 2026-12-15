@@ -70,6 +70,12 @@ cp -r "$REPO_ROOT/openwrt/package/sound/alsa-plugin-c3eq/." \
     "$OPENWRT_DIR/package/sound/alsa-plugin-c3eq/"
 say "package/sound/alsa-plugin-c3eq"
 
+# Keep the optional light relay available without selecting it in the image.
+install -d "$OPENWRT_DIR/package/sound/c3-dbat-relay"
+cp -R "$REPO_ROOT/openwrt/package/sound/c3-dbat-relay/." \
+    "$OPENWRT_DIR/package/sound/c3-dbat-relay/"
+say "package/sound/c3-dbat-relay"
+
 # --- 3c. package feed patches ----------------------------------------------
 # These three packages live in the packages feed, so they get patched in place.
 # Needs `./scripts/feeds install` to have run first - build.sh does that before
