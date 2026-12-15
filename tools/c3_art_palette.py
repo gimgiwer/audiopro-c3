@@ -251,6 +251,11 @@ class PaletteRoute:
                 colors = led_roles(artwork.palette)
         return self._publish(colors)
 
+    def snapshot(self, players: Any, queues: Any) -> PALETTE | None:
+        """Return the selected live colors even on an unchanged, verified poll."""
+        self.observe(self._player_id, players, queues)
+        return self._last.colors if self._last is not None else None
+
     def clear(self) -> PaletteUpdate | None:
         """Publish a clear on detach/disconnect, retaining bounded alias history."""
         self._current = None
