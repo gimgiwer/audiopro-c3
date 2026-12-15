@@ -13,6 +13,7 @@ from typing import cast
 from urllib.parse import unquote
 
 import c3_palette_lms
+import c3_palette_md3_stage as md3_stage
 import c3_palette_push_stage as push_stage
 import c3_palette_stage
 import c3_status_lms
@@ -59,7 +60,7 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
         if flavor != "stock"
         else pristine
     )
-    if flavor in ("palette", "push"):
+    if flavor in ("palette", "push", "md3-disabled"):
         baseline = c3_palette_stage.render_provider(baseline)
         # Activate the existing palette hook in the synthetic workspace to
         # exercise both wrapper layers on the actual same TCP connection.
@@ -67,7 +68,7 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
         pair.write_text(MAC.replace(":", "") + " " + bytes(range(32)).hex() + "\n")
         pair.chmod(0o600)
     candidate = stage.render_provider(baseline, cli_data)
-    if flavor == "push":
+    if flavor in ("push", "md3-disabled"):
         push_fixture = tmp_path / "push-fixture"
         here = Path(__file__).parent
         legacy, art = c3_palette_stage.HELPERS
@@ -84,6 +85,21 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
         push_output = tmp_path / "push-output"
         push_stage.stage(push_fixture, push_output)
         candidate = (push_output / push_stage.PROVIDER).read_bytes()
+        if flavor == "md3-disabled":
+            for path in (push_stage.PROVIDER, push_stage.HELPER):
+                (push_fixture / path).write_bytes((push_output / path).read_bytes())
+            for path in (
+                md3_stage.IMAGE_MODEL,
+                md3_stage.IMAGE_MODEL.with_name("colors.py"),
+            ):
+                dest = push_fixture / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(
+                    (ma_fixture / "art-palette-proof/upstream" / path).read_bytes()
+                )
+            md3_output = tmp_path / "md3-disabled-output"
+            md3_stage.stage(push_fixture, md3_output)
+            candidate = (md3_output / md3_stage.PROVIDER).read_bytes()
     before, after = methods(baseline), methods(candidate)
     assert "configure_c3_status" not in ast.dump(after["handle_async_init"])
     assert "configure_c3_status" in ast.dump(after["loaded_in_mass"])
@@ -103,7 +119,7 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
         clear=lambda: None, snapshot=lambda *_: None
     )
     monkeypatch.setitem(sys.modules, mapper.__name__, mapper)
-    if flavor == "push":
+    if flavor in ("push", "md3-disabled"):
         push_module = ModuleType(PACKAGE + ".c3_palette_push")
         push_module.__package__ = PACKAGE
         monkeypatch.setitem(sys.modules, push_module.__name__, push_module)
@@ -113,6 +129,15 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
             ),
             push_module.__dict__,
         )
+        if flavor == "md3-disabled":
+            for path in (md3_stage.EXTRACTOR, md3_stage.MD3):
+                optional = ModuleType(PACKAGE + "." + path.stem)
+                optional.__package__ = PACKAGE
+                monkeypatch.setitem(sys.modules, optional.__name__, optional)
+                exec(  # noqa: S102 - parsed, exact locally staged candidate only
+                    compile((md3_output / path).read_bytes(), path.name, "exec"),
+                    optional.__dict__,
+                )
     enums = ModuleType("music_assistant_models.enums")
     enums.__dict__["EventType"] = Event
     monkeypatch.setitem(sys.modules, "music_assistant_models.enums", enums)
@@ -203,12 +228,14 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
         await send(f"{MAC} c3status1 ?")
         assert unquote(await read()).strip() == f"{MAC} c3status1 ok"
         assert snapshot(await read())[0] == 2
-        if flavor in ("palette", "push"):
+        if flavor in ("palette", "push", "md3-disabled"):
             # Palette wrapper still intercepts its command after status attaches.
             await send("c3pal1 a" + "0" * 64 + " ?")
             assert (await read()).strip().endswith(" x")
-        if flavor == "push":
+        if flavor in ("push", "md3-disabled"):
             assert provider._c3_palette_push is not None
+            if flavor == "md3-disabled":
+                assert type(provider._c3_palette_push) is push_module.PalettePush
             await send("c3pal2 h" + C.hex() + HELLO + " ?")
             answer = (await read()).strip().split()[-1]
             assert answer.startswith("s")
@@ -227,6 +254,8 @@ async def replay(ma_fixture, monkeypatch, tmp_path, flavor):
             await provider.unload()
 
 
-@pytest.mark.parametrize("flavor", ("stock", "volume", "palette", "push"))
+@pytest.mark.parametrize(
+    "flavor", ("stock", "volume", "palette", "push", "md3-disabled")
+)
 def test_rendered_provider_start_and_mixer(ma_fixture, monkeypatch, tmp_path, flavor):
     asyncio.run(replay(ma_fixture, monkeypatch, tmp_path, flavor))
