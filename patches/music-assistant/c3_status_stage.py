@@ -8,9 +8,8 @@ from pathlib import Path
 import c3_palette_install as palette
 import c3_volume as volume
 
-START = "\n    async def loaded_in_mass(self) -> None:\n"
-HOOK = """
-        if telnet_port:
+START = "        assert self.slimproto is not None  # for type checker\n"
+HOOK = """        if self.slimproto.cli.cli_port is not None:
             try:
                 from music_assistant_models.enums import EventType
 
@@ -42,7 +41,7 @@ def render_provider(current: bytes, cli: bytes) -> bytes:
         palette.CANDIDATE[volume.SLIM],
     ):
         raise ValueError("unrecognized Squeezelite provider")
-    source = volume.replace(current.decode(), START, HOOK + START)
+    source = volume.replace(current.decode(), START, START + HOOK)
     return volume.replace(source, STOP, UNHOOK + STOP).encode()
 
 

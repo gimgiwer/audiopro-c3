@@ -321,3 +321,62 @@ def test_unverified_crash_reporter_is_not_skipped(bad):
 def test_actual_daemon_keeps_strict_path_and_arguments(bad):
     with pytest.raises(ValueError):
         install.soloist_daemons([bad])
+
+
+def defective(current):
+    """Recreate exactly the old installed source, not a bespoke broken copy."""
+    action(current, "apply")
+    anchor = "\n    async def loaded_in_mass(self) -> None:\n"
+    misplaced = "\n" + stage.HOOK.replace(
+        "self.slimproto.cli.cli_port is not None", "telnet_port"
+    )
+    prior = volume.replace(current.old.decode(), anchor, misplaced + anchor)
+    prior = volume.replace(prior, stage.STOP, stage.UNHOOK + stage.STOP).encode()
+    assert volume.digest(prior) == install.DEFECTIVE_PROVIDER
+    current.provider.write_bytes(prior)
+    assert (
+        install.disk(current.root, current.data, current.mac).kind == "defective-events"
+    )
+    return prior
+
+
+def test_repairs_known_defect_provider_only(current):
+    defective(current)
+    assert action(current, "check") == 2
+    paths = (
+        current.root / stage.HELPER,
+        current.data / install.lms.PLAYER_FILE,
+        current.backup,
+        current.data / install.BACKUP_DIR / install.BACKUP_FILE,
+    )
+    before = {p: (p.stat().st_ino, p.read_bytes()) for p in paths}
+    assert action(current, "apply") == 0
+    assert install.disk(current.root, current.data, current.mac).kind == "events"
+    assert {p: (p.stat().st_ino, p.read_bytes()) for p in paths} == before
+    assert all(
+        (current.root / p).read_bytes() == old for p, old in current.keep.items()
+    )
+    assert current.provider.read_bytes() == current.event_bundle[install.PROVIDER]
+
+
+def test_known_defect_can_instead_roll_back_exact_palette(current):
+    defective(current)
+    assert action(current, "rollback") == 0
+    assert current.provider.read_bytes() == current.old
+    assert not (current.root / stage.HELPER).exists()
+    assert not (current.data / install.lms.PLAYER_FILE).exists()
+    assert current.backup.read_bytes() == current.previous_rollback
+    assert all(
+        (current.root / p).read_bytes() == old for p, old in current.keep.items()
+    )
+
+
+def test_known_defect_repair_fails_without_rewrite_if_peer_becomes_busy(current):
+    original = defective(current)
+
+    def playing():
+        raise ValueError("playing")
+
+    with pytest.raises(ValueError, match="playing"):
+        action(current, "apply", playing)
+    assert current.provider.read_bytes() == original
