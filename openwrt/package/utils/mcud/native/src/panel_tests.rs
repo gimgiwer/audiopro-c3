@@ -65,7 +65,7 @@ fn panel_opcodes_keep_the_same_transport_and_ack_order() {
         &[
             Activity,
             Button(super::Button::PresetHold(4)),
-            Tx(b"AXX+PRE+OK4\n"),
+            Tx(b"AXX+PRE+FF4\n"),
         ],
     );
     r.expect(1420, "MCU+PRE+017", &[Activity, Tx(b"AXX+PRE+FF7\n")]);
@@ -107,6 +107,30 @@ fn panel_opcodes_keep_the_same_transport_and_ack_order() {
         ],
     );
     r.expect(1480, "MCU+PLY-STP", &[]);
+}
+
+#[test]
+fn preset_hold_preserves_the_event_but_does_not_claim_to_save() {
+    use Action::{Activity, Button, Tx};
+
+    let mut r = Replay::new();
+    let holds: [(&str, &[u8]); 4] = [
+        ("MCU+PRE+001", b"AXX+PRE+FF1\n"),
+        ("MCU+PRE+002", b"AXX+PRE+FF2\n"),
+        ("MCU+PRE+003", b"AXX+PRE+FF3\n"),
+        ("MCU+PRE+004", b"AXX+PRE+FF4\n"),
+    ];
+    for (i, (frame, fail)) in holds.into_iter().enumerate() {
+        r.expect(
+            1000 + i as u64 * 200,
+            frame,
+            &[
+                Activity,
+                Button(super::Button::PresetHold(i as u8 + 1)),
+                Tx(fail),
+            ],
+        );
+    }
 }
 
 #[test]
