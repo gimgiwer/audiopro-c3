@@ -27,6 +27,11 @@ define Build/Prepare
 	$(CP) ./src/* $(PKG_BUILD_DIR)/
 endef
 
+ifneq ($(strip $(C3EQ_NATIVE_SO)),)
+define Build/Compile
+	$(INSTALL_BIN) "$(C3EQ_NATIVE_SO)" $(PKG_BUILD_DIR)/libasound_module_pcm_c3eq.so
+endef
+else
 # -DPIC is not optional: SND_PCM_PLUGIN_SYMBOL only emits the versioned
 # snd_dlsym_start marker under PIC, and alsa-lib refuses to load without it.
 define Build/Compile
@@ -35,6 +40,8 @@ define Build/Compile
 		$(PKG_BUILD_DIR)/c3eq.c \
 		$(TARGET_LDFLAGS) -lasound -lm
 endef
+
+endif
 
 define Package/alsa-plugin-c3eq/install
 	$(INSTALL_DIR) $(1)/usr/lib/alsa-lib
