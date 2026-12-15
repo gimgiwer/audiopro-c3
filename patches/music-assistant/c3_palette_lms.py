@@ -9,12 +9,15 @@ import re
 import secrets
 import stat
 import time
+from binascii import unhexlify
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from typing import Any
 
 
@@ -23,38 +26,80 @@ COMMAND = "c3pal1"
 CLEAR = b"\x01" + bytes(9)
 NONCE_TTL_S = 2.0
 MIN_HELLO_INTERVAL_S = 0.75
-KEY_FILE_ENV = "C3_PALETTE_KEY_FILE"
-TARGET_ENV = "C3_PALETTE_PLAYER_MAC"
+PAIR_NAME = ".c3-palette-pair"
+PAIR_LENGTH = 78
 HEX = re.compile(r"[a-f0-9]+", re.ASCII)
-PLAYER = re.compile(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}", re.ASCII)
+PAIR = re.compile(rb"([a-f0-9]{12}) ([a-f0-9]{64})\n", re.ASCII)
+PRIVATE_OPEN = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
-def _target(value: str) -> bytes:
-    if not PLAYER.fullmatch(value):
-        raise ValueError("invalid C3 palette player ID")
-    target = bytes.fromhex(value.replace(":", ""))
-    if not any(target) or target[0] & 1:
-        raise ValueError("invalid C3 palette player ID")
-    return target
+def _file_stamp(meta: os.stat_result) -> tuple[int, int, int] | None:
+    if (
+        not stat.S_ISREG(meta.st_mode)
+        or stat.S_IMODE(meta.st_mode) != 0o600
+        or meta.st_uid != os.geteuid()
+        or meta.st_nlink != 1
+        or meta.st_size != PAIR_LENGTH
+    ):
+        return None
+    return meta.st_dev, meta.st_ino, meta.st_ctime_ns
 
 
-def _read_key(path: str) -> bytes:
-    if not os.path.isabs(path):
-        raise ValueError("invalid C3 palette key file")
-    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as fp:
-        meta = os.fstat(fp.fileno())
-        if (
-            not stat.S_ISREG(meta.st_mode)
-            or stat.S_IMODE(meta.st_mode) not in (0o400, 0o600)
-            or meta.st_uid != os.geteuid()
-            or meta.st_size != 32
+@contextmanager
+def _storage_fd(root: Path) -> Generator[int]:
+    if not root.is_absolute():
+        raise ValueError("invalid C3 palette storage")
+    dir_fd = os.open(root, PRIVATE_OPEN | os.O_DIRECTORY)
+    try:
+        directory = os.fstat(dir_fd)
+        if directory.st_uid != os.geteuid() or directory.st_mode & 0o022:
+            raise ValueError("invalid C3 palette storage")
+        yield dir_fd
+    finally:
+        os.close(dir_fd)
+
+
+@dataclass(slots=True, repr=False)
+class _Pairing:
+    path: Path
+    target: bytes
+    key: bytes
+    stamp: tuple[int, int, int]
+    revoked: bool = False
+
+    @classmethod
+    def load(cls, storage_path: str | Path) -> _Pairing:
+        root = Path(storage_path)
+        with (
+            _storage_fd(root) as dir_fd,
+            os.fdopen(os.open(PAIR_NAME, PRIVATE_OPEN, dir_fd=dir_fd), "rb") as fp,
         ):
-            raise ValueError("invalid C3 palette key file")
-        key = fp.read(33)
-    if len(key) != 32 or not any(key):
-        raise ValueError("invalid C3 palette key file")
-    return key
+            stamp = _file_stamp(os.fstat(fp.fileno()))
+            if stamp is None:
+                raise ValueError("invalid C3 palette pairing")
+            data = fp.read(PAIR_LENGTH + 1)
+            if _file_stamp(os.fstat(fp.fileno())) != stamp:
+                raise ValueError("changed C3 palette pairing")
+        match = PAIR.fullmatch(data)
+        if match is None:
+            raise ValueError("invalid C3 palette pairing")
+        target, key = unhexlify(match[1]), unhexlify(match[2])
+        if not any(target) or target[0] & 1 or not any(key):
+            raise ValueError("invalid C3 palette pairing")
+        result = cls(root / PAIR_NAME, target, key, stamp)
+        if not result.active():
+            raise ValueError("changed C3 palette pairing")
+        return result
+
+    def active(self) -> bool:
+        if not self.revoked:
+            try:
+                with _storage_fd(self.path.parent) as dir_fd:
+                    meta = os.stat(self.path.name, dir_fd=dir_fd, follow_symlinks=False)
+                    self.revoked = _file_stamp(meta) != self.stamp
+            except (OSError, ValueError):
+                self.revoked = True
+        return not self.revoked
 
 
 def _sign(
@@ -112,6 +157,7 @@ class PaletteCLI:
         target: bytes,
         snapshot: Callable[[], object],
         *,
+        authorized: Callable[[], bool],
         clock: Callable[[], float] = time.monotonic,
         entropy: Callable[[int], bytes] = secrets.token_bytes,
     ) -> None:
@@ -120,6 +166,7 @@ class PaletteCLI:
         self._snapshot = snapshot
         self._clock = clock
         self._entropy = entropy
+        self._authorized = authorized
         self._connection: ContextVar[_Connection | None] = ContextVar(
             "c3pal1_connection", default=None
         )
@@ -185,6 +232,9 @@ class PaletteCLI:
             or not hmac.compare_digest(self._tag(b"hello", client), tag)
         ):
             return "x"
+        if not self._authorized():
+            state.nonce = None
+            return "x"
         state.next_hello = now + MIN_HELLO_INTERVAL_S
         try:
             server = self._entropy(16)
@@ -207,6 +257,8 @@ class PaletteCLI:
         if not hmac.compare_digest(self._tag(b"fetch", client, server), proof):
             return "x"
         state.nonce = None  # Consume before reading MA state or constructing any reply.
+        if not self._authorized():
+            return "x"
         try:
             payload = _payload(self._snapshot())
         except Exception:  # noqa: BLE001
@@ -220,21 +272,19 @@ def configure(
     provider: Any, cli: Any, player_type: type, route_factory: Callable[[str], Any]
 ) -> bool:
     """Bind one direct, connected player with explicit private configuration."""
-    path = os.environ.get(KEY_FILE_ENV)
-    if not path:
-        return False
-    player_id = os.environ.get(TARGET_ENV, "")
+    mass = provider.mass
     try:
-        target = _target(player_id)
-        key = _read_key(path)
+        pair = _Pairing.load(mass.storage_path)
+    except FileNotFoundError:
+        return False
     except (OSError, ValueError):
         provider.logger.warning(
             "Optional C3 palette disabled: invalid private configuration"
         )
         return False
 
+    player_id = pair.target.hex(":")
     route = route_factory(player_id)
-    mass = provider.mass
 
     def snapshot() -> object:
         player = mass.players.get_player(player_id)
@@ -250,5 +300,5 @@ def configure(
             return None
         return route.snapshot(mass.players, mass.player_queues)
 
-    PaletteCLI(key, target, snapshot).attach(cli)
+    PaletteCLI(pair.key, pair.target, snapshot, authorized=pair.active).attach(cli)
     return True

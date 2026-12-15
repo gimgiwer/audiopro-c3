@@ -3,13 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import c3_preset_install as preset_install
+import c3_transport as transport
 import c3_volume as volume
 
 PKG = volume.SLIM.parent
-HOOK = """        if telnet_port and os.environ.get("C3_PALETTE_KEY_FILE"):
+HELPERS = (PKG / "c3_palette_lms.py", PKG / "c3_art_palette.py")
+DEPLOYED_C3_BASELINE = {
+    volume.CLI: volume.STOCK[volume.CLI],
+    volume.TRANSPORT: volume.TRANSPORT_HASH,
+    volume.TRANSPORT.with_name("player.py.c3-backup"): transport.STOCK,
+    **volume.CANDIDATE,
+    **{
+        path.with_name(path.name + volume.BACKUP_SUFFIX): volume.STOCK[path]
+        for path in volume.CANDIDATE
+    },
+}
+HOOK = """        if telnet_port:
             try:
                 from .c3_art_palette import PaletteRoute
                 from .c3_palette_lms import configure
@@ -38,10 +51,18 @@ def render_provider(
         anchor = AFTER_VOLUME
     else:
         raise ValueError("unrecognized Squeezelite provider; no palette stage rendered")
-    text = volume.replace(
-        current.decode(), "import logging\n", "import logging\nimport os\n"
-    )
-    return volume.replace(text, anchor, anchor + HOOK).encode()
+    return volume.replace(current.decode(), anchor, anchor + HOOK).encode()
+
+
+def check_deployed_baseline(fixture: Path) -> None:
+    """Verify exact live-shape companion and rollback bytes; read only."""
+    for path, digest in DEPLOYED_C3_BASELINE.items():
+        if volume.digest(volume.read_regular(fixture / path)) != digest:
+            raise ValueError(f"unrecognized deployed C3 baseline: {path}")
+    if any(os.path.lexists(fixture / path) for path in HELPERS):
+        raise ValueError(
+            "palette helper already present; expected clean deployed baseline"
+        )
 
 
 def stage(
@@ -49,12 +70,20 @@ def stage(
     destination: Path,
     stock_fixture: Path | None = None,
     volume_target: str | None = None,
+    *,
+    deployed_c3_baseline: bool = False,
 ) -> dict[Path, str]:
     """Read fixtures, compile the three outputs, create only a fresh directory."""
     if (stock_fixture is None) != (volume_target is None):
         raise ValueError(
             "volume target verification requires both stock fixture and target"
         )
+    if deployed_c3_baseline:
+        if stock_fixture is not None:
+            raise ValueError(
+                "strict deployed C3 baseline cannot use a custom volume target"
+            )
+        check_deployed_baseline(fixture)
     if (
         volume.digest(volume.read_regular(fixture / volume.CLI))
         != volume.STOCK[volume.CLI]
@@ -67,10 +96,8 @@ def stage(
             volume.read_regular(stock_fixture / volume.SLIM) if stock_fixture else None,
             volume_target,
         ),
-        PKG / "c3_palette_lms.py": (here / "c3_palette_lms.py").read_bytes(),
-        PKG / "c3_art_palette.py": (
-            here.parent.parent / "tools" / "c3_art_palette.py"
-        ).read_bytes(),
+        HELPERS[0]: (here / HELPERS[0].name).read_bytes(),
+        HELPERS[1]: (here.parent.parent / "tools" / "c3_art_palette.py").read_bytes(),
     }
     for path, content in source.items():
         compile(content, str(path), "exec")
@@ -89,10 +116,15 @@ def main() -> None:
     parser.add_argument("new_stage_dir", type=Path)
     parser.add_argument("--stock-fixture", type=Path)
     parser.add_argument("--volume-target")
+    parser.add_argument("--expect-deployed-c3-baseline", action="store_true")
     args = parser.parse_args()
     try:
         for path, digest in stage(
-            args.fixture, args.new_stage_dir, args.stock_fixture, args.volume_target
+            args.fixture,
+            args.new_stage_dir,
+            args.stock_fixture,
+            args.volume_target,
+            deployed_c3_baseline=args.expect_deployed_c3_baseline,
         ).items():
             print(f"{digest}  {path}")
     except (OSError, ValueError, SyntaxError) as err:

@@ -6,17 +6,22 @@ audio path. It neither fetches art nor needs a Home Assistant or Spotify token.
 See [the canonical cover mapper](C3_MA_ART_PALETTE.md) for what counts as
 current art and why buffering, crossfade and lossless playback are unaffected.
 
-The verified provider adds one optional pre-start hook. No key path in the
-environment (default), no enabled Telnet port, unusable key, or invalid target:
-no hook is enabled. The two optional environment values are
-`C3_PALETTE_PLAYER_MAC` (the selected lowercase, nonzero unicast C3 LMS ID)
-and `C3_PALETTE_KEY_FILE` (absolute path **only**, not its contents). The
-pairing key must be 32 raw random bytes, not hexadecimal text, owned by the
-MA process user and stored in a regular 0400 or 0600 file in a private parent
-directory. A symlink, another owner, broader permissions, or a zero or
-wrong-length key is rejected. Provision the same dedicated key privately to C3;
-do not reuse any account credential or put the key itself in env, argument,
-installer, docs, or logs. There are no household values in this candidate.
+The verified provider adds one optional pre-start hook. It requires the already
+enabled Telnet CLI and a pairing file named `.c3-palette-pair` in MA's existing
+storage directory (typically `/data` in the add-on). Absent is off. There is no
+environment, settings-file or legacy raw-key fallback. Use this same record
+format as C3's `/etc/mcud-palette.key`: exactly 78 bytes, the nonzero unicast
+player MAC as 12 lowercase hex digits without colons, one ASCII space, 64
+lowercase hex digits for a dedicated 32-byte random key, then LF.
+
+The file must be regular, singly linked, mode 0600, and owned by the MA process
+user. The immediate storage directory must have the same owner and cannot be
+group/world writable. The directory and file are opened without following their
+final symlinks. A malformed record, zero/all-zero data or insecure mode leaves
+the feature off. Provision the record privately to both peers; do not put a
+pairing key in environment values, arguments, source, test fixtures or logs,
+or reuse account credentials. Protect data backups that would include this
+file. No account or add-on settings changes are needed.
 
 ## Trust and compatibility
 
@@ -26,6 +31,12 @@ installer, docs, or logs. There are no household values in this candidate.
   and built-in fallbacks; no changes to `player.py`, Spotify, CLI package,
   C3 transport, queue/source selection or HA. JSON-RPC/CometD cannot use the
   initiating TCP connection's one-shot challenge.
+- After checking each proof, MA checks that the original private pairing file
+  still exists with the same identity and secure mode. Removing, replacing
+  or changing it revokes subsequent authenticated responses, even with an
+  outstanding challenge. The old provider instance will not reload a key;
+  start the provider deliberately after authorized re-pairing. The C3's
+  normal lease expires when no new verified palette arrives.
 - On a verified fetch, read only the explicitly configured direct,
   connected Squeezelite player owned by this provider. The provider's
   SlimClient must match the active connection object. Grouped/synced or
@@ -91,7 +102,8 @@ MA_LMS_FIXTURE=/path/to/stock-site-packages \
   python3.14 -m pytest -q patches/music-assistant/test_c3_palette_lms.py
 
 python3.14 patches/music-assistant/c3_palette_stage.py \
-  /path/to/verified-site-packages-fixture /path/to/new-offline-stage
+  /path/to/verified-site-packages-fixture /path/to/new-offline-stage \
+  --expect-deployed-c3-baseline
 ```
 
 The renderer accepts exact stock or exact C3 volume bridge v2 Squeezelite
@@ -101,13 +113,20 @@ together so it re-derives and verifies those provider bytes. The renderer
 also checks the exact CLI digest and compiles outputs before creating a
 fresh staging directory. It only renders `provider.py` and two source helper
 modules, prints their SHA-256 digests, and cannot apply, restart or roll back.
+The strict deployed-baseline switch additionally pins the active transport and
+all three v2 volume files, their stock backups, and absence of palette helpers.
+It refuses a custom target or even a dangling pre-existing helper link. For the
+strict test, point `MA_FIXTURE` to an unmodified fixture with the Spotify and
+Soloist provider sources along with the player and CLI modules.
 The old volume/preset installers will intentionally reject this different
 provider digest. **Do not bypass their guards or reuse them to deploy this.**
-A separate verified installation/rollback path and on-device testing are
-still needed.
+Preserve the previous **v2 volume provider**, not its stock backup, on any
+future palette rollback. A separate verified installation/rollback path and
+on-device testing are still needed.
 
 The tests use disposable localhost TCP, exact upstream parser/dispatcher,
 staged provider startup, and existing volume/physical Play/Pause callbacks
 with synthetic models and test credentials. They exercise noise, wrong
 target/key, JSON, changed source, replay, expiry, reconnect, signed clear,
-and cross-language HMAC vectors. No real playback or device actuation occurs.
+revocation between challenge and fetch, and cross-language HMAC vectors. No
+real playback or device actuation occurs.
