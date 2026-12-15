@@ -259,8 +259,109 @@ local function verify_system_password(username, password)
     return false
 end
 
+-- The absent /etc/c3-battery/reader file is the opt-out. The installer must
+-- create a root-owned 0700 directory and atomically install a regular 0600
+-- file there, never inside /www or in UCI exposed by the admin UI.
+local BATTERY_URI = "/api/battery"
+local BATTERY_READER = "/etc/c3-battery/reader"
+
+local function battery_ipv4(addr)
+    if type(addr) ~= "string" then return nil end
+    local a, b, c, d = socket_ipv4(addr):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a then return nil end
+    for _, octet in ipairs({a, b, c, d}) do
+        if #octet > 3 or (#octet > 1 and octet:sub(1, 1) == "0")
+            or tonumber(octet) > 255 then return nil end
+    end
+    if tonumber(a) == 0 or tonumber(a) >= 224 or (a == "10" and b == "10" and c == "10") then
+        return nil
+    end
+    return table.concat({a, b, c, d}, ".")
+end
+
+local function battery_reader()
+    local f = io.open(BATTERY_READER, "r")
+    if not f then return nil end
+    local raw = f:read(161)
+    f:close()
+    if not raw or #raw > 160 then return nil end
+    local peer, listener, token = raw:match("^peer=([%d%.]+)\nlistener=([%d%.]+)\ntoken=([0-9a-f]+)\n$")
+    if not token or #token ~= 64 then return nil end
+    peer, listener = battery_ipv4(peer), battery_ipv4(listener)
+    if not peer or not listener or peer == listener then return nil end
+    return peer, listener, token
+end
+
+local function battery_authorized(env)
+    if env.HTTPS ~= "on" then return false end
+    local peer, listener = battery_ipv4(env.REMOTE_ADDR), battery_ipv4(env.SERVER_ADDR)
+    if not peer or not listener then return false end
+    -- Never accept the normal UI's Bearer/cookie/session scheme here.
+    local auth = env.HTTP_AUTHORIZATION
+    if type(auth) ~= "string" or #auth ~= 74 then return false end
+    local token = auth:match("^C3Battery ([0-9a-f]+)$")
+    if not token or #token ~= 64 then return false end
+    local allowed, dest, secret = battery_reader()
+    if not secret or peer ~= allowed or listener ~= dest then return false end
+    -- Fixed iterations; no early exit or secret-dependent Lua branch.
+    local delta = 0
+    for i = 1, 64 do
+        local byte_delta = token:byte(i) - secret:byte(i)
+        delta = delta + byte_delta * byte_delta
+    end
+    return delta == 0
+end
+
+local function battery_payload()
+    -- Fixed, local read only. The CLI has a one-second ubus call timeout;
+    -- uhttpd also bounds its Lua child. No HTTP data crosses this boundary.
+    local f = io.popen("/bin/ubus -S -t 1 call mcud battery_status 2>/dev/null", "r")
+    if not f then return nil end
+    local raw = f:read(257)
+    f:close()
+    if not raw or #raw > 256 then return nil end
+    local escaped = raw:match('^%s*{%s*"payload"%s*:%s*"(.+)"%s*}%s*$')
+    if not escaped then return nil end
+    local payload = escaped:gsub([=[\"]=], '"')
+    if escaped ~= payload:gsub('"', [=[\"]=]) then return nil end
+    local percent, power, age, low = payload:match(
+        '^{"percent":([%w]+),"external_power":([%w]+),"sample_age_s":([%w]+),"mcu_low":([%w]+)}$')
+    if not percent or (power ~= "null" and power ~= "true" and power ~= "false")
+        or (low ~= "true" and low ~= "false") or (power == "true" and low == "true") then
+        return nil
+    end
+    if percent == "null" and age == "null" then return payload end
+    local function bounded_uint(value, max_length, max_value)
+        return #value <= max_length and value:match("^%d+$")
+            and (#value == 1 or value:sub(1, 1) ~= "0") and tonumber(value) <= max_value
+    end
+    if not bounded_uint(percent, 3, 100) or not bounded_uint(age, 10, 4294967295) then return nil end
+    return payload
+end
+
+local function battery_http(env)
+    local status, body = "404 Not Found", '{"status":"not_found"}'
+    if env.REQUEST_URI == BATTERY_URI and (env.QUERY_STRING or "") == ""
+        and env.REQUEST_METHOD == "GET" and (not env.CONTENT_LENGTH or env.CONTENT_LENGTH == "0")
+        and not (env.headers and env.headers["transfer-encoding"])
+        and battery_authorized(env) then
+        local payload = battery_payload()
+        if payload then
+            status, body = "200 OK", payload
+        else
+            status, body = "503 Service Unavailable", '{"status":"unavailable"}'
+        end
+    end
+    uhttpd.send("Status: " .. status .. "\r\nContent-Type: application/json\r\n"
+        .. "Cache-Control: no-store\r\n" .. SEC_HEADERS .. "\r\n")
+    uhttpd.send(body)
+end
+
 -- Entrypoint for uhttpd-mod-lua
 function handle_request(env)
+    if env.REQUEST_URI == BATTERY_URI or env.PATH_INFO == "/battery" then
+        return battery_http(env)
+    end
     local auth_enabled = uci_get_val("mcud", "main", "auth_enabled", "0") == "1"
     if not is_setup_connection(env) and (not auth_enabled or env.HTTPS ~= "on") then
         uhttpd.send("Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n" .. SEC_HEADERS .. "\r\n")

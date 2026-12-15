@@ -1,5 +1,6 @@
-# Not an active package. Copy to packages/ only after the deployment gates in
+# Not an active package. Copy to packages/ only after the installation and TLS gates in
 # docs/C3_BATTERY_TELEMETRY.md are met. Never point it at the admin API.
+# Authorization is a dedicated 'C3Battery …' header, never a UI Bearer token.
 rest:
   - resource: !secret c3_battery_status_url
     headers:

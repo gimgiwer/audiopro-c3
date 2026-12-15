@@ -29,29 +29,69 @@ shown with its age; a new **numeric low alert** needs a sample ≤120 seconds
 old. An explicit MCU low event can be meaningful without a percent. A new
 alert requires known battery power: unknown does not count as unplugged.
 
+## Optional HTTPS transport on existing uhttpd
+
+This is only for a profile where uhttpd is **already active and permitted**.
+The smarthome ROM profile disables uhttpd. Do not start it or widen its
+access for battery telemetry. That deployment needs a separately reviewed
+existing transport or a trusted relay; until then the smarthome HA sensor
+remains unconfigured.
+
+The existing Lua handler has one separate, read-only route:
+`GET /api/battery`. It accepts the exact URI without a query string or a
+body. It serves only a real TLS connection with matching socket peer and
+listener IPv4 addresses. It ignores forwarded/Host addresses, does not
+accept the setup network, and uses the dedicated `Authorization: C3Battery …`
+scheme (not the administrator's Bearer token, cookies, or password).
+It never redirects the route itself. A pre-existing global uhttpd HTTP
+redirect runs before Lua; the client must start with HTTPS and never place
+the credential in a URL.
+
+The route is off until an installer creates a **regular private file**.
+There is no default credential or configuration file. Use a root-owned
+0700 directory `/etc/c3-battery/` and a regular root-owned 0600
+`reader` file (atomic install, no symlinks). It must contain exactly
+these three newline-terminated fields, in order:
+
+```text
+peer=<verified HA source IPv4>
+listener=<designated C3 IoT IPv4>
+token=<64 lowercase hex characters, freshly generated from 32 random bytes>
+```
+
+These are placeholders, not configuration values. Neither the file nor
+any readable link to it belongs in `/www`. An installer must verify
+file ownership/modes, that uhttpd already runs with access to it and that
+the existing ubus socket is local. Do not relax permissions to get it
+working. Configure a route only after verifying the actual socket source
+(no shared NAT or proxy). Allow that source to the named C3 interface and
+port and deny other sources where appropriate; leave existing admin rules
+unchanged. Adding an allow rule on an ACCEPT zone is not isolation. Removing
+the file disables the endpoint without other changes.
+
+uhttpd invokes only the fixed local battery RPC with a one-second ubus
+timeout, bounds bytes and validates the exact four-field response before
+returning it with `Cache-Control: no-store`. Missing or malformed local
+output returns 503; an honest unknown percent returns JSON null. A stale
+sample keeps its true age; polling never refreshes it. Disabled or denied
+requests return 404 on the battery route without invoking ubus. Existing
+admin route checks, web server config, rpcd ACL, and firewall are unchanged.
+There is no new daemon.
+
 ## Home Assistant example and deployment gates
 
 `homeassistant/audiopro_c3_battery.yaml.example` is deliberately not loaded.
-After verifying an approved transport, configure **one** HTTPS GET resource
-returning the object above directly, not the ubus wrapper. The template
-expects `c3_battery_status_url` and `c3_battery_read_authorization` in HA's
-secrets, the latter a dedicated read-only authorization header, never a
-speaker administrator session/password, a HA admin token, or an SSH key.
-Use a certificate HA already trusts and that matches the URL. No permanent
-credential, server, proxy, or firewall rule is installed by this patch.
-
-A potential deployment is a small **already trusted local relay** with one
-exact GET path, fixed local ubus lookup, bounded result/timeout, no writable
-methods, and no shell parameters from requests. Authenticate the HA client
-only for the battery read endpoint and allow the observed HA source to the
-chosen endpoint with explicit deny for other sources; leave existing admin
-access rules intact. Do not treat a new allow rule on an ACCEPT zone as
-isolation. If reusing a shared web port, also enforce the exact path and
-caller at the HTTP handler. Pin the actual source/destination only after
-measuring the installation; this fixture contains no private addresses.
-Do not enable a read-only endpoint on an untrusted interface or relax the
-existing API to get the sensor running. Until relay, identity, TLS, routing
-and an HA configuration check are validated, deployment is blocked.
+After verifying the transport, set `c3_battery_status_url` in HA's secrets
+to the exact HTTPS URL and `c3_battery_read_authorization` to the **entire**
+`C3Battery ` header value including its token. Keep it separate from all
+other credentials and rotate it independently. Do not put it in a query,
+command-line arguments, logs, or source control. The TLS identity and trust
+must be provisioned by the installer: the certificate must be valid for
+the URL name and trusted by Home Assistant (a private trust anchor is fine
+if installed in the HA client trust store). Never turn off verification to
+reuse a self-signed certificate. This patch does not provision certificates,
+credentials, device init or firewall rules; an actual HA configuration
+check is still required.
 
 The example uses a single Home Assistant REST poll and a restore-state latch.
 It presents a normal battery sensor plus one notification at ≤15% or an
@@ -75,4 +115,9 @@ actual Rust daemon entry point, run the existing `tools/test_mcud_parity.sh`
 against the pinned OpenWrt runtime and C/Rust binaries with
 `MCUD_TEST_BATTERY=1`. Its private QEMU/bwrap environment feeds serial frames
 and reads the local RPC with MQTT disabled for the battery exercise. These
-tests do not prove that a relay, the HA runtime or the actual speaker is ready.
+tests do not prove that the HA runtime or the actual speaker is ready.
+For the HTTP route, run `lua5.1 tools/test_battery_http.lua` and
+`lua5.1 tools/test_web_access.lua`. The latter covers the unchanged setup/admin
+checks. `tools/test_battery_http_wire.sh OPENWRT-ROM-RUNTIME MIPS-MCUD [EXTRA-MIPS-RUNTIME]`
+exercises actual MIPS uhttpd, Lua, and mcud with a synthetic TLS certificate
+and serial frames, limited to a private loopback namespace.
