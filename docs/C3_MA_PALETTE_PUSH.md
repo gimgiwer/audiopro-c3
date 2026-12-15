@@ -29,10 +29,30 @@ The direct player's existing MA bus marks a snapshot dirty. It is re-read from *
 
 ## Proof and limit
 
-`c3_palette_push_stage.py` accepts only the digest-pinned **corrected** MA 2.10.16 / aioslimproto 3.2.3 status/palette source stack, writes to a new offline directory, and preserves original transport, volume and syntax. This staged server is **not** accepted by an existing installer. Exact-parser tests cover a mock physical player and synthetic artwork, zero idle traffic, authenticated zero-state then bounded visual renewals, transition to unknown art then new colors, revoked pairing, same-port mixer/status and replay across connections. They do not prove any visual response on real hardware. A version/hash-gated installation and independently verified compatible MIPS client/relay remain required before an authorized rollout.
+`c3_palette_push_stage.py` accepts only the digest-pinned **corrected** MA 2.10.16 / aioslimproto 3.2.3 status/palette source stack, writes to a new offline directory, and preserves original transport, volume and syntax. Use the dedicated installer below; the older status and palette installers reject this distinct stage. Exact-parser tests cover a mock physical player and synthetic artwork, zero idle traffic, authenticated zero-state then bounded visual renewals, transition to unknown art then new colors, revoked pairing, same-port mixer/status and replay across connections. They do not prove any visual response on real hardware. A version/hash-gated installation and independently verified compatible MIPS client/relay remain required before an authorized rollout.
 
 ```sh
 MA_FIXTURE=/path/to/exact-2.10.16-sources \
   python3.14 -m pytest -q patches/music-assistant/test_c3_palette_push.py \
     patches/music-assistant/test_c3_status_startup.py
 ```
+
+### Guarded operator transaction
+
+The dedicated installer pins only the corrected status predecessor 404fffc2…, final palette push provider 16060a8f… and helper 6fdfb473…, and the tested MIPS v2 32b98804… and init 94d49b94…. It verifies the native status selector/helper and both rollback generations as well as transport/volume and palette companions. The operator supplies the current **full** Docker ID, selected player MAC and C3 interface IPv4, not a container name alone. The peer must report an active legacy-to-event migration state of `ma_status_feed=events` in the exact current event daemon or the tested v2 candidate. This tool performs no speaker, ALSA, E1.31, or disco writes.
+
+```sh
+tool=patches/music-assistant/c3_palette_push_install.py
+python3.14 -B "$tool" --check --expect-container-id "$full_ma_id" \
+  --player-mac "$c3_player" --expect-c3-peer "$c3_peer"
+
+python3.14 -B "$tool" --apply --expect-container-id "$full_ma_id" \
+  --player-mac "$c3_player" --expect-c3-peer "$c3_peer" --stage "$staged_ma" \
+  --paired-rust "$verified_mips_v2" --owner-opt-in --quiet-window-confirmed --restart
+```
+
+With a pre-existing pair, the installer validates the private record selects the same player and leaves it byte-for-byte unchanged. With no pair, the above is dormant. For a coordinated new enrollment add `--pair-stdin` and have the private coordinator supply the **same generated record** to both endpoints through private stdin only. It is the existing 78-byte lower-hex MAC, ASCII space, lower-hex 32-byte random key and LF. Do not type it, interpolate it in a command, export it, paste it into chat or put it in a worktree. The installer will not overwrite a pair or implicitly activate a no-op. Its private receipt contains only the digest for compare-revoke, not the record. An install without `--restart` stages disk only; a subsequent no-op does not authorize or trigger a restart.
+
+The owner quiet window covers MA audio not represented in LMS. Actual C3 PCM must be closed, all recognized native LMS renderers stopped, and all real Soloist sessions inactive (retained active pause blocks). The installer repeats the same idle checks after staging. It restarts exactly the verified container only when provider bytes change and independently requires a newer same-ID start time, HTTP, exact stage/pair state and the actual C3 event feed. Failed or ambiguous readiness is reported without a retry. This does **not** prove v2 pairing/visible color: C3's own guarded A/B must verify `ma_palette_feed=push` before changing the visual tap, and failure leaves the existing visual system alone.
+
+To restore the same status/volume/transport stack, use `--rollback --expect-container-id "$full_ma_id" --player-mac "$c3_player" --expect-c3-peer "$c3_peer" --quiet-window-confirmed --restart` with the same tool. It restores the exact former status provider, removes only its verified v2 helper, and compare-revokes only a record created by this install transaction. The pre-existing pair, status selector/helper and old backups are preserved. A different replacement record blocks instead of being deleted. Helper-/receipt-only cleanup and no-op do not restart. Restore the physical A/B trial with its separate C3 guard; this tool does not control any light or motor.
