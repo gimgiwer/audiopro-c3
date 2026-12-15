@@ -40,9 +40,14 @@ template:
   - sensor:
       - name: "Audio Pro C3 volume fraction"
         unique_id: audiopro_c3_volume_fraction
-        # media_player wants 0..1, the number entity speaks percent
-        state: "{{ (states('number.audio_pro_c3_volume') | float(0)) / 100 }}"
-        availability: "{{ has_value('number.audio_pro_c3_volume') }}"
+        # The hardware control reports percent; the MA child uses 0..1.
+        state: >-
+          {% set hardware = states('number.audio_pro_c3_volume') %}
+          {{ (hardware | float / 100) if is_number(hardware)
+             else state_attr('media_player.audio_pro_c3_ma', 'volume_level') }}
+        availability: >-
+          {{ is_number(states('number.audio_pro_c3_volume'))
+             or is_number(state_attr('media_player.audio_pro_c3_ma', 'volume_level')) }}
 
 media_player:
   - platform: universal
@@ -75,10 +80,16 @@ media_player:
       source: sensor.audio_pro_c3_source
     commands:
       volume_set:
-        action: mqtt.publish
-        data:
-          topic: audiopro_c3/player/volume/set
-          payload: "{{ (volume_level | float(0) * 100) | round(0) | int }}"
+        action: >-
+          {{ 'mqtt.publish' if has_value('number.audio_pro_c3_volume')
+             else 'media_player.volume_set' }}
+        data: >-
+          {% if has_value('number.audio_pro_c3_volume') %}
+            {{ dict(topic='audiopro_c3/player/volume/set',
+                    payload=(volume_level * 100) | round(0) | int | string) }}
+          {% else %}
+            {{ dict(entity_id='media_player.audio_pro_c3_ma', volume_level=volume_level) }}
+          {% endif %}
       volume_mute:
         action: mqtt.publish
         data:
