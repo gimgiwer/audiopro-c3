@@ -20,6 +20,7 @@ pub(crate) struct Config {
     pub ma_port: u16,
     pub ma_step: i32,
     pub ma_owns: bool,
+    pub ma_event_status: bool,
     pub ma_panel_presets: u8,
     pub standalone_preset_rpc: bool,
 }
@@ -45,6 +46,7 @@ impl Default for Config {
             ma_port: 9090,
             ma_step: 5,
             ma_owns: false,
+            ma_event_status: false,
             ma_panel_presets: 0,
             standalone_preset_rpc: false,
         }
@@ -52,6 +54,11 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn with_ma_event_status(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
+        self.ma_event_status = self.ma_owns && setting.is_some_and(|s| s == "1");
+        self
+    }
+
     pub fn with_ma_panel_presets(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
         if let Some(value) = setting {
             self.ma_panel_presets = value.to_str().and_then(preset_mask).unwrap_or_else(|| {
@@ -203,5 +210,16 @@ mod tests {
         assert_eq!(config.no_network_minutes, 7);
         assert!(config.ma_owns && config.sleep_on_no_network);
         assert!(!config.mqtt);
+    }
+    #[test]
+    fn event_status_requires_an_explicit_ma_owned_profile_opt_in() {
+        let on = Some(std::ffi::OsStr::new("1"));
+        assert!(!Config::default().with_ma_event_status(on).ma_event_status);
+        let owns = Config {
+            ma_owns: true,
+            ..Config::default()
+        };
+        assert!(!owns.ma_event_status);
+        assert!(owns.with_ma_event_status(on).ma_event_status);
     }
 }

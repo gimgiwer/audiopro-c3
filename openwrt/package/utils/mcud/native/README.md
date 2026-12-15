@@ -22,3 +22,11 @@ For host unit tests, run `cargo test --locked` in this directory. With host ALSA
 The main loop drives UART, FIFO, mixer, MQTT, ubus and LMS on one thread. DNS lookup for an explicitly configured LMS hostname can use a separate short-lived worker. The panel state machine emits actions; it does not own any file descriptor or send a command itself.
 
 Before announcing unmute at startup the daemon must write a known Master level. If no Master control is available, it keeps the software mute state, skips the startup play indication and retries ALSA initialization. This does not claim an electrical mute of the amplifier or analog inputs.
+
+## Music Assistant event status
+
+The smarthome profile can set `mcud.main.ma_event_status=1` after the paired Music Assistant status bridge is running for this exact Squeezelite identity. The init script passes `MCUD_MA_EVENT_STATUS=1` to Rust; the opt-in still requires MA ownership (`-o`). A launcher can set the same variable when testing without the init script. The default stays compatible with existing Music Assistant versions.
+
+Rust resolves the player as before, then subscribes with `c3listen1 ?` over the existing LMS TCP connection. The first authoritative snapshot marks the route ready. No periodic `status` or `mixer volume ?` is sent in this mode, and ordinary command echoes are not state updates. Returning from a confirmed AUX/Bluetooth source to confirmed Wi-Fi requests one fresh snapshot on the same connection. Readiness timeouts and TCP reconnect use bounded intervals; an unsupported bridge does not turn polling back on.
+
+Roll back by clearing the C3 opt-in before removing the MA bridge. This setting does not change Spotify buffers, physical source rules, player commands, or the separately enabled album-palette lease.

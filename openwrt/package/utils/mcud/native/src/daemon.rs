@@ -24,7 +24,6 @@ const VOLUME_FILE: &str = "/etc/mcud.volume";
 const BATTERY_FILE: &str = "/tmp/battery_status";
 const SOURCE_FILE: &str = "/tmp/audio_source";
 const META_FILE: &str = "/tmp/audiopro_meta.json";
-const STATUS_QUERY: &str = "status - 1 tags:alKd";
 // Two LMS poll intervals. This selects the wire verb only, never success.
 const RECENT_PRESET_TOGGLE: Duration = Duration::from_secs(2);
 
@@ -138,7 +137,8 @@ impl Daemon {
         if let Ok(battery) = read_state(BATTERY_FILE) {
             panel.restore_battery(&battery);
         }
-        let ma = MaClient::new(cfg.ma_host.clone(), cfg.ma_port, cfg.ma_owns);
+        let ma = MaClient::new(cfg.ma_host.clone(), cfg.ma_port, cfg.ma_owns)
+            .with_event_status(cfg.ma_event_status);
         #[cfg(feature = "album-palette")]
         let (ma, palette_socket) = configure_palette(ma, cfg.ma_owns, now);
         let mixer = init_mixer(volume)
@@ -345,7 +345,7 @@ impl Daemon {
             _ => (self.cfg.ma_owns || self.ma_transport()) && self.ma_send(transport.ma_button()),
         };
         if sent {
-            self.ma_send(STATUS_QUERY);
+            self.ma_legacy_readback(false);
         } else if local && !self.cfg.ma_owns {
             self.spawn("/usr/bin/player_control.sh", &[transport.local()]);
         }
@@ -456,17 +456,18 @@ impl Daemon {
     fn ma_set_volume(&mut self, level: i32, now: Instant) -> bool {
         if self.ma_send(&format!("mixer volume {level}")) {
             self.ma_volume_target = Some((level, now));
-            self.ma_volume_readback();
+            self.ma_legacy_readback(true);
             true
         } else {
             false
         }
     }
 
-    fn ma_volume_readback(&mut self) {
-        self.ma_send(STATUS_QUERY);
-        if self.status.power != Some(true) {
-            self.ma_send("mixer volume ?");
+    fn ma_legacy_readback(&mut self, volume: bool) {
+        let connected = self.ma.connected();
+        let _ = self.ma.legacy_readback(volume);
+        if connected && !self.ma.connected() {
+            self.ma_lost(Instant::now());
         }
     }
 
@@ -486,7 +487,7 @@ impl Daemon {
                     .filter(|(_, stamp)| now.duration_since(*stamp) < Duration::from_millis(1500))
                     .map_or(base, |(level, _)| level);
                 self.ma_volume_target = Some(((base + relative).clamp(0, 100), now));
-                self.ma_volume_readback();
+                self.ma_legacy_readback(true);
                 return;
             }
         }
@@ -501,36 +502,45 @@ impl Daemon {
     fn apply_ma(&mut self, next: MaStatus, now: Instant) {
         let old_owner = self.ma_active();
         let old_visible = self.visible_volume();
-        if next.power.is_some() {
-            self.status.power = next.power;
-        }
-        if next.mode.is_some() {
-            self.status.mode = next.mode;
-        }
-        if let Some(volume) = next.volume {
-            let corrected = self
-                .ma_volume_target
-                .filter(|(expected, at)| {
-                    now.duration_since(*at) < Duration::from_millis(1500)
-                        && *expected == i32::from(volume) + 1
-                })
-                .map_or(volume, |(expected, _)| expected as u8);
-            if self.status.volume != Some(corrected) {
+        let old_volume = self.status.volume;
+        if next.snapshot {
+            // Unsolicited server snapshots include absence as actual state.
+            self.status = next;
+            self.ma_volume_target = None;
+        } else {
+            if next.power.is_some() {
+                self.status.power = next.power;
+            }
+            if next.mode.is_some() {
+                self.status.mode = next.mode;
+            }
+            if let Some(volume) = next.volume {
+                let corrected = self
+                    .ma_volume_target
+                    .filter(|(expected, at)| {
+                        now.duration_since(*at) < Duration::from_millis(1500)
+                            && *expected == i32::from(volume) + 1
+                    })
+                    .map_or(volume, |(expected, _)| expected as u8);
                 self.status.volume = Some(corrected);
-                self.publish("/player/ma_volume", &corrected.to_string(), true);
+            }
+            if next.title.is_some() {
+                self.status.title = next.title;
+            }
+            if next.artist.is_some() {
+                self.status.artist = next.artist;
+            }
+            if next.album.is_some() {
+                self.status.album = next.album;
+            }
+            if next.artwork_url.is_some() {
+                self.status.artwork_url = next.artwork_url;
             }
         }
-        if next.title.is_some() {
-            self.status.title = next.title;
-        }
-        if next.artist.is_some() {
-            self.status.artist = next.artist;
-        }
-        if next.album.is_some() {
-            self.status.album = next.album;
-        }
-        if next.artwork_url.is_some() {
-            self.status.artwork_url = next.artwork_url;
+        if let Some(volume) = self.status.volume
+            && old_volume != Some(volume)
+        {
+            self.publish("/player/ma_volume", &volume.to_string(), true);
         }
         let owner = self.ma_active();
         if old_owner != owner {
@@ -548,6 +558,7 @@ impl Daemon {
         let playing = if self.panel.source == Source::Wifi && (self.cfg.ma_owns || self.ma_active())
         {
             self.status.mode == Some(MaMode::Play)
+                && (!self.status.snapshot || self.status.power != Some(false))
         } else {
             self.audio_active()
         };
@@ -579,8 +590,11 @@ impl Daemon {
     }
 
     fn metadata(&mut self) {
+        let missing_event_metadata = self.status.snapshot
+            && (self.status.power == Some(false) || self.status.title.is_none());
         if self.panel.source != Source::Wifi
             || !matches!(self.status.mode, Some(MaMode::Play | MaMode::Pause))
+            || missing_event_metadata
         {
             if self.wrote_meta {
                 let _ = persist(META_FILE, b"{\"active\":false}\n");
@@ -640,11 +654,11 @@ impl Daemon {
                 now.saturating_duration_since(emitted) < RECENT_PRESET_TOGGLE
             })
         {
-            // MA may already be playing the requested preset while our last poll
-            // still says stop. Let MA interpret this physical toggle itself.
+            // The last MA state can still say stop after submitting a preset.
+            // Let MA interpret this physical toggle itself.
             // No second command or power-on if sending the toggle fails.
             if self.ma_send(op.ma_button()) {
-                self.ma_send(STATUS_QUERY);
+                self.ma_legacy_readback(false);
             }
             return;
         }
@@ -674,8 +688,7 @@ impl Daemon {
         if !self.ma.connected() || self.ma.player_id().is_none() || !self.ma_send(command) {
             return false;
         }
-        // MA may receive the command before its next status poll. This marks
-        // a submission, not acceptance by the provider or actual playback.
+        // A submission is not acceptance by the provider or actual playback.
         self.ma_preset_emitted = Some(now);
         true
     }
@@ -714,7 +727,7 @@ impl Daemon {
                         && self.ma_transport()
                         && self.ma_send("button pause")
                     {
-                        self.ma_send(STATUS_QUERY);
+                        self.ma_legacy_readback(false);
                     }
                     self.sensor("source", source.name());
                     self.effects.push(Event::Source);
@@ -753,6 +766,15 @@ impl Daemon {
             }
         }
         self.actions = actions;
+        if matches!(old_confirmed, Some(Source::Aux | Source::Bluetooth))
+            && confirmed == Some(Source::Wifi)
+        {
+            let connected = self.ma.connected();
+            let _ = self.ma.resync(now);
+            if connected && !self.ma.connected() {
+                self.ma_lost(now);
+            }
+        }
     }
 
     fn battery_alert(&self, alert: BatteryAlert) {
@@ -941,7 +963,7 @@ impl Daemon {
             }
             "STOP" => {
                 if self.ma_active() && self.ma_send("mode stop") {
-                    self.ma_send(STATUS_QUERY);
+                    self.ma_legacy_readback(false);
                 } else if !self.cfg.ma_owns {
                     self.spawn("/usr/bin/player_control.sh", &["stop"]);
                 }
@@ -1004,7 +1026,12 @@ impl Daemon {
             }
         }
         let ma_was_connected = self.ma.connected();
-        let _ = self.ma.tick(now);
+        if let Err(error) = self.ma.tick(now)
+            && self.cfg.ma_event_status
+            && self.cfg.log >= 2
+        {
+            eprintln!("mcud: MA event status: {error}");
+        }
         #[cfg(feature = "album-palette")]
         {
             self.ma.palette_tick(
@@ -1083,6 +1110,7 @@ impl Daemon {
         let playing = if self.panel.source == Source::Wifi && (self.cfg.ma_owns || self.ma_active())
         {
             self.status.mode == Some(MaMode::Play)
+                && (!self.status.snapshot || self.status.power != Some(false))
         } else {
             active
         };
@@ -1241,10 +1269,16 @@ impl Daemon {
             Input::Fifo => self.fifo_ready(now),
             Input::Ma => {
                 let was_connected = self.ma.connected();
-                if let Ok(updates) = self.ma.ready(events, now) {
-                    for update in updates {
-                        self.apply_ma(update, now);
+                match self.ma.ready(events, now) {
+                    Ok(updates) => {
+                        for update in updates {
+                            self.apply_ma(update, now);
+                        }
                     }
+                    Err(error) if self.cfg.ma_event_status && self.cfg.log >= 2 => {
+                        eprintln!("mcud: MA event status: {error}");
+                    }
+                    Err(_) => {}
                 }
                 #[cfg(feature = "album-palette")]
                 self.emit_palette();
