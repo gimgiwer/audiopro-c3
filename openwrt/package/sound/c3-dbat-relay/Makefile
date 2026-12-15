@@ -12,7 +12,12 @@ define Package/c3-dbat-relay
   SECTION:=sound
   CATEGORY:=Sound
   TITLE:=Relay C3 audio features to DBAT lights
-  DEPENDS:=+alsa-lib
+  DEPENDS:=+alsa-lib +mcud
+endef
+
+define Package/c3-dbat-relay/description
+  Optional lighting-only relay and ALSA tap. UDP output requires Rust mcud
+  with a confirmed live Wi-Fi source lease; the C fallback remains silent.
 endef
 
 define Build/Prepare

@@ -9,13 +9,14 @@ numeric private IPv4 address (default UDP port 5569). No PCM, playback
 metadata, tempo or motor flags leave the system. Neither component saves
 features to disk or retries a failed transmission.
 
-The relay and player must run under the same uid. Only that uid may enter
-the ingress directory or write the Unix socket. The relay forwards only
-while an owner-matching, non-symlink regular `/tmp/audio_source` contains
-exactly `wifi\n`. Both C and Rust mcud publish that format on source
-changes. Missing, unreadable, malformed, AUX and Bluetooth states suppress
-output. If an initial Wi-Fi source hasn't been reported, no vectors are
-sent; a stale mcud mirror isn't an independent hardware read-back.
+The relay, Rust mcud, and player must run under the same uid. Only that uid
+may enter the ingress directory or write the Unix socket. The relay forwards
+only while Rust mcud holds a live, owner-only source lease and the MCU has
+confirmed Wi-Fi via `MCU+PLM+000`. Boot, serial disconnect, unknown and
+non-Wi-Fi sources block sending. The kernel releases the lease when mcud
+exits, even after SIGKILL. A stale record or the legacy text file
+`/tmp/audio_source` alone cannot start UDP. The legacy C daemon does
+not supply this lease, so the relay stays silent with the C fallback.
 
 Cross-build the relay with `tools/build_dbat_relay.sh` and the tap with
 `tools/build_c3eq_rust.sh /path/to/libasound_module_pcm_c3tap.so`, setting
