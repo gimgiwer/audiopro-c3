@@ -300,9 +300,76 @@ def native_peers(mac: str, address: str, *, idle: bool) -> None:
             )
 
 
-def spotify_idle(mac: str) -> None:
-    selected = "spotify_connect_" + mac.replace(":", "_")
-    seen = 0
+SOLOIST_STORAGE = Path("/data/spotify_connect")
+
+
+def _below(raw: str, root: Path) -> Path:
+    path = Path(raw)
+    if (
+        not raw
+        or not path.is_absolute()
+        or str(path) != raw
+        or ".." in path.parts
+        or not path.is_relative_to(root)
+        or path == root
+    ):
+        raise ValueError("Unverified Soloist absolute path")
+    return path
+
+
+def _crash_path(args: list[str], key: str) -> Path:
+    # The shipped crashpad child uses equals syntax only, once for each key.
+    values = [arg.removeprefix(key + "=") for arg in args if arg.startswith(key + "=")]
+    if key in args or len(values) != 1:
+        raise ValueError("Unverified Soloist crash reporter arguments")
+    return _below(values[0], SOLOIST_STORAGE)
+
+
+def soloist_daemons(records: list[list[str]]) -> tuple[tuple[Path, Path], ...]:
+    """Classify the full inventory before excluding only owned crash handlers."""
+    daemons: list[tuple[Path, Path]] = []
+    crash_reporters: list[tuple[Path, Path]] = []
+    for args in records:
+        if not args:
+            raise ValueError("Unverified live Soloist daemon")
+        exe = _below(args[0], Path("/data"))
+        if exe.name != "soloist":
+            raise ValueError("Unverified Soloist executable")
+        rest = args[1:]
+        process_type = [
+            arg for arg in rest if arg == "--type" or arg.startswith("--type=")
+        ]
+        if process_type:
+            if process_type != ["--type=crashpad-handler"] or any(
+                arg in ("--ws", "--data-dir")
+                or arg.startswith(("--ws=", "--data-dir="))
+                for arg in rest
+            ):
+                raise ValueError("Unverified Soloist crash reporter role")
+            database = _crash_path(rest, "--database")
+            metrics = _crash_path(rest, "--metrics-dir")
+            if database != metrics or database.parts[-2:] != (
+                "soloist-data",
+                "crashpad",
+            ):
+                raise ValueError("Unverified Soloist crash reporter storage")
+            crash_reporters.append((exe, database))
+            continue
+        if rest.count("--data-dir") != 1 or "--ws" not in rest:
+            raise ValueError("Unverified live Soloist daemon")
+        index = rest.index("--data-dir") + 1
+        if index >= len(rest):
+            raise ValueError("Unverified live Soloist daemon data directory")
+        data = _below(rest[index], SOLOIST_STORAGE)
+        daemons.append((exe, data))
+    owners = {(exe, data / "crashpad") for exe, data in daemons}
+    if any(reporter not in owners for reporter in crash_reporters):
+        raise ValueError("Unverified Soloist crash reporter ownership")
+    return tuple(daemons)
+
+
+def _soloist_processes() -> list[list[str]]:
+    records = []
     for proc in Path("/proc").glob("[0-9]*/comm"):
         try:
             if proc.read_text().strip() != "soloist":
@@ -312,17 +379,23 @@ def spotify_idle(mac: str) -> None:
             )
         except (FileNotFoundError, ProcessLookupError):
             continue
-        if "--data-dir" not in args or "--ws" not in args:
-            raise ValueError("Unverified live Soloist daemon")
-        exe, data = Path(args[0]), Path(args[args.index("--data-dir") + 1])
-        if (
-            exe.name != "soloist"
-            or not exe.is_relative_to("/data")
-            or not data.is_relative_to("/data/spotify_connect")
-        ):
-            raise ValueError("Unverified Soloist command surface")
-        if data.parent.name == selected:
-            seen += 1
+        try:
+            if not args[0] or not proc.with_name("exe").samefile(args[0]):
+                raise ValueError("Unverified live Soloist process executable")
+        except (FileNotFoundError, ProcessLookupError) as err:
+            if not proc.is_file():
+                continue
+            raise ValueError("Unverified live Soloist process executable") from err
+        records.append(args)
+    return records
+
+
+def spotify_idle(mac: str) -> None:
+    selected = "spotify_connect_" + mac.replace(":", "_")
+    daemons = soloist_daemons(_soloist_processes())
+    if sum(data.parent.name == selected for _, data in daemons) != 1:
+        raise ValueError("Direct C3 Soloist state unverified")
+    for exe, data in daemons:
         reply = subprocess.run(
             [str(exe), "ctl", "now", "--json", "--data-dir", str(data)],
             stdout=subprocess.PIPE,
@@ -337,8 +410,6 @@ def spotify_idle(mac: str) -> None:
             or event.get("status") in ("playing", "buffering")
         ):
             raise ValueError("Spotify Connect still active, including if paused")
-    if seen != 1:
-        raise ValueError("Direct C3 Soloist state unverified")
 
 
 def remote_main(op: str, mac: str, peer: str, staged: dict[str, bytes] | None) -> int:
