@@ -1,5 +1,6 @@
 # Build artifacts
 /bin/
+/tools/i2s-status/target/
 *.o
 *.bin
 *.elf

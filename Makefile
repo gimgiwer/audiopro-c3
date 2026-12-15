@@ -7,7 +7,7 @@ CFLAGS := -static -Os -march=24kc -mtune=24kc -fno-stack-protector
 # only for a quick syntax/size check outside the buildroot.
 MCUD_SRC := openwrt/package/utils/mcud/src/mcud.c
 
-GENERATED := bin/i2s_dump bin/i2s_tiny bin/mcud bin/aec_bridge
+GENERATED := bin/mcud bin/aec_bridge
 
 all: $(GENERATED)
 
@@ -26,6 +26,7 @@ endif
 bin/aec_bridge: services/aec_bridge.c | bin
 	$(CC) $(CFLAGS) -o $@ $< -lasound -lpthread
 
+# Historical tools require /dev/mem, which is not enabled on the C3.
 bin/i2s_dump: src/i2s_dump.c | bin
 	$(CC) $(CFLAGS) -o $@ $<
 
@@ -33,6 +34,6 @@ bin/i2s_tiny: src/i2s_tiny.c | bin
 	$(CC) -static -nostdlib -Os -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -Wl,-e,_start -o $@ $<
 
 clean:
-	rm -f -- $(GENERATED)
+	rm -f -- $(GENERATED) bin/i2s_dump bin/i2s_tiny
 
 .PHONY: all clean

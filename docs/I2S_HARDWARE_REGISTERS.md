@@ -16,6 +16,27 @@ block is exposed through regmap debugfs instead:
 cat /sys/kernel/debug/regmap/10000a00.i2s/registers
 ```
 
+## Check playback without opening the PCM
+
+`i2s-status` prints the ALSA playback state, sample format, rate, channel count, and period and buffer sizes. It only reads `status` and `hw_params` for `card0/pcm0p/sub0`. These values describe the active ALSA buffer, not GDMA registers or CPU/DMA health. Stopping playback can race the two reads; the tool reports `hw_params: closed` in that case.
+
+This tool is built on demand and is not included in the firmware image. Run it on the C3 with `timeout 3s ./i2s-status`. The external timeout also covers a stalled kernel read.
+
+Build from the repository root with the OpenWrt 23.05 SDK and nightly Rust with `rust-src`:
+
+```sh
+export STAGING_DIR=/path/to/sdk/staging_dir
+export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$STAGING_DIR/toolchain-mipsel_24kc_gcc-12.3.0_musl/bin/mipsel-openwrt-linux-gcc"
+export RUSTC="$(rustup which --toolchain nightly rustc)"
+export RUSTDOC="$(rustup which --toolchain nightly rustdoc)"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=-crt-static -Clink-arg=-msoft-float -Zlocation-detail=none" \
+  "$(rustup which --toolchain nightly cargo)" build --locked --release \
+  -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size \
+  --target mipsel-unknown-linux-musl --manifest-path tools/i2s-status/Cargo.toml
+```
+
+By default the executable lands in `tools/i2s-status/target/mipsel-unknown-linux-musl/release/i2s-status`. Host tests: `cargo test --locked --manifest-path tools/i2s-status/Cargo.toml`.
+
 ## Live capture, card idle (no stream open)
 
 ```text
