@@ -28,8 +28,9 @@ import c3_status_stage as stage
 import c3_volume as volume
 
 PROVIDER, BASE = volume.SLIM, palette.CANDIDATE[volume.SLIM]
+DEFECTIVE_PROVIDER = "bed4297ec5801a6b391fb2c19e3a77433029699f548bbdc6b85a19f3d218ff83"
 STAGE = {
-    PROVIDER: "bed4297ec5801a6b391fb2c19e3a77433029699f548bbdc6b85a19f3d218ff83",
+    PROVIDER: "0c585f8f4fec5d270cf009308a8c4fde5ecfc7d99546940e796747a6be14a858",
     stage.HELPER: "41ad4080f509c83c6583297e947dc7f8784e2b7aa93ffce0b915877c393ddf13",
 }
 FILES = (*palette_stage.DEPLOYED_C3_BASELINE, *palette_stage.HELPERS)
@@ -122,7 +123,7 @@ def disk(root: Path, data: Path, mac: str) -> State:
     palette.backup_at(data, None)
     active = volume.read_regular(root / PROVIDER)
     sha = volume.digest(active)
-    if sha not in (BASE, STAGE[PROVIDER]):
+    if sha not in (BASE, DEFECTIVE_PROVIDER, STAGE[PROVIDER]):
         raise ValueError("Unrecognized Squeezelite provider bytes")
     assert_target(active, mac)
     h = root / stage.HELPER
@@ -132,8 +133,12 @@ def disk(root: Path, data: Path, mac: str) -> State:
         raise ValueError("Different existing status selector; not touched")
     if sha == BASE and helper is None and not has_selection:
         kind = "palette"
-    elif sha == STAGE[PROVIDER] and helper is not None and has_selection:
-        kind = "events"
+    elif (
+        helper is not None
+        and has_selection
+        and sha in (DEFECTIVE_PROVIDER, STAGE[PROVIDER])
+    ):
+        kind = "defective-events" if sha == DEFECTIVE_PROVIDER else "events"
     else:
         kind = "partial"
     parent = data / BACKUP_DIR
@@ -173,7 +178,7 @@ def restore(root: Path, data: Path, mac: str, seen: State, original: bytes) -> b
 
 def result(kind: str, changed: bool, reload: bool) -> int:
     print(f"C3 status disk: {kind}; changed={int(changed)}; reload={int(reload)}")
-    return 2 if kind == "partial" else 0
+    return 2 if kind in ("partial", "defective-events") else 0
 
 
 def action_at(
@@ -203,6 +208,20 @@ def action_at(
         if op == "rollback":
             needs_reload = restore(root, data, mac, seen, backup_at(data, None))
             return result("palette", True, needs_reload)
+        if seen.kind == "defective-events" and bundle is not None:
+            # The legacy helper and selector are already verified, as are the
+            # original palette rollback and all transport/volume companions.
+            # Replace only the broken startup host; never rewrite or back it up
+            # in place of the known-good palette predecessor.
+            try:
+                palette.write_provider(root, seen.provider, bundle[PROVIDER])
+                if disk(root, data, mac).kind != "events":
+                    raise ValueError("Status startup repair verification refused")
+            except (OSError, ValueError) as err:
+                raise ValueError(
+                    "Startup repair unconfirmed; inspect or roll back; no restart"
+                ) from err
+            return result("events", True, True)
         if seen.kind != "palette" or bundle is None:
             raise ValueError("Known partial state: use rollback, not apply")
         previous = backup_at(data, seen.provider)
