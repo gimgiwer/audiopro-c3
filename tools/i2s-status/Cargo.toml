@@ -1,0 +1,12 @@
+[package]
+name = "i2s-status"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+strip = "symbols"
