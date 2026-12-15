@@ -15,9 +15,9 @@ config wifi-iface 'ap_iface'
 	option mode 'ap'
 	option ssid 'AudioPro-C3-Setup'
 	option encryption 'psk2'
-	option key 'setup12345'
+	# A private, unit-specific key is installed via wired maintenance, never from ROM.
 	option isolate '1'
-	option disabled '0'
+	option disabled '1'
 
 # STA Mode: Client connection to home Wi-Fi network (configured via Web UI)
 config wifi-iface 'sta_iface'

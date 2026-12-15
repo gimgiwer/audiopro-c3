@@ -1,10 +1,5 @@
 #!/bin/sh
 
-# SSH access configuration: ensure password auth is enabled by default.
-uci set dropbear.@dropbear[0].PasswordAuth='on'
-uci set dropbear.@dropbear[0].RootPasswordAuth='on'
-uci commit dropbear 2>/dev/null
-
 # Configure Ethernet LAN as automatic DHCP client (smart speaker mode)
 uci set network.lan.proto='dhcp'
 uci -q delete network.lan.ipaddr
@@ -21,9 +16,10 @@ uci commit network 2>/dev/null
 # Wi-Fi AP binds to 'ap' network with dedicated DHCP server
 uci -q set wireless.radio0.disabled='0'
 uci -q set wireless.@wifi-device[0].disabled='0'
-uci -q set wireless.ap_iface.disabled='0'
+uci -q set wireless.ap_iface.disabled='1'
 uci -q set wireless.ap_iface.network='ap'
 uci commit wireless 2>/dev/null
+chmod 600 /etc/config/wireless
 
 # Dedicated DHCP server on 'ap' interface (10.10.10.100 - 10.10.10.200); disabled on Ethernet 'lan'
 uci set dhcp.ap=dhcp
@@ -49,40 +45,6 @@ if [ -e /dev/zram0 ]; then
     echo $zram_size > /sys/block/zram0/disksize 2>/dev/null
     mkswap /dev/zram0 2>/dev/null
     swapon -p 100 /dev/zram0 2>/dev/null
-fi
-
-# Firewall rules for HTTP (80) & HTTPS (443)
-uci add firewall rule 2>/dev/null
-uci set firewall.@rule[-1].name='Allow-HTTP' 2>/dev/null
-uci set firewall.@rule[-1].src='*' 2>/dev/null
-uci set firewall.@rule[-1].proto='tcp' 2>/dev/null
-uci set firewall.@rule[-1].dest_port='80' 2>/dev/null
-uci set firewall.@rule[-1].target='ACCEPT' 2>/dev/null
-
-uci add firewall rule 2>/dev/null
-uci set firewall.@rule[-1].name='Allow-HTTPS' 2>/dev/null
-uci set firewall.@rule[-1].src='*' 2>/dev/null
-uci set firewall.@rule[-1].proto='tcp' 2>/dev/null
-uci set firewall.@rule[-1].dest_port='443' 2>/dev/null
-uci set firewall.@rule[-1].target='ACCEPT' 2>/dev/null
-
-uci commit firewall 2>/dev/null
-
-# Generate 100-year ECDSA (prime256v1) HTTPS SSL certificate if not present
-if [ ! -f /etc/uhttpd.crt ] || [ ! -f /etc/uhttpd.key ]; then
-    if command -v openssl >/dev/null 2>&1; then
-        # Ultra-fast ECDSA prime256v1 for MIPS 24KEc (10x faster handshake than RSA)
-        openssl ecparam -genkey -name prime256v1 -out /etc/uhttpd.key 2>/dev/null
-        openssl req -new -x509 -key /etc/uhttpd.key -out /etc/uhttpd.crt \
-            -days 36500 -subj "/C=SE/ST=Stockholm/L=Stockholm/O=Audio Pro AB/CN=Audio Pro C3" -sha256 2>/dev/null
-    fi
-    if [ ! -f /etc/uhttpd.crt ] || [ ! -f /etc/uhttpd.key ]; then
-        if command -v px5g >/dev/null 2>&1; then
-            px5g selfsigned -days 36500 -newkey rsa:2048 -keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
-                -subj "/C=SE/ST=Stockholm/L=Stockholm/O=Audio Pro AB/CN=Audio Pro C3" 2>/dev/null
-        fi
-    fi
-    chmod 600 /etc/uhttpd.key 2>/dev/null
 fi
 
 exit 0

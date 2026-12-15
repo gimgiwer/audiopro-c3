@@ -1,4 +1,7 @@
 config dnsmasq
+	# Keep the commissioning DNS/DHCP instance off Ethernet and home Wi-Fi.
+	list interface 'ap'
+	option localuse '0'
 	option domainneeded '1'
 	option localise_queries '1'
 	option rebind_protection '1'

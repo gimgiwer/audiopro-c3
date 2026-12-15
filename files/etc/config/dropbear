@@ -1,4 +1,6 @@
+# Wired recovery only; provision the user's SSH public key before installation.
 config dropbear
-	option PasswordAuth 'on'
-	option RootPasswordAuth 'on'
+	option Interface 'lan'
+	option PasswordAuth 'off'
+	option RootPasswordAuth 'off'
 	option Port '22'

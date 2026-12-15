@@ -2,7 +2,7 @@
 # Reason: rc.common reads the metadata below; OpenWrt ash supports local.
 # shellcheck shell=busybox disable=SC2034,SC3043
 # Fallback Access Point daemon for Audio Pro C3
-# Activates setup hotspot when neither Ethernet nor Wi-Fi STA connection is available.
+# Recovers the AP while an explicitly armed Wi-Fi commissioning window is open.
 START=99
 USE_PROCD=1
 
@@ -12,28 +12,25 @@ EXTRA_HELP="        monitor Run background monitoring loop"
 GRACE_PERIOD=40
 POLL_INTERVAL=5
 
-is_connected() {
-	local iface status
-	# Association or carrier alone does not give the speaker a usable address.
-	for iface in wwan lan; do
-		status=$(ubus -t 2 call "network.interface.$iface" status 2>/dev/null) || continue
-		[ "$(jsonfilter -s "$status" -e '@.up')" = true ] || continue
-		[ -n "$(jsonfilter -s "$status" -e '@["ipv4-address"][0].address')" ] && return 0
-	done
-	return 1
+# shellcheck source=files/usr/lib/audiopro/setup_lease.sh
+. /usr/lib/audiopro/setup_lease.sh
+
+interface_ip() {
+	local status
+	status=$(ubus -t 2 call "network.interface.$1" status 2>/dev/null) || return 1
+	[ "$(jsonfilter -s "$status" -e '@.up')" = true ] || return 1
+	jsonfilter -s "$status" -e '@["ipv4-address"][0].address'
 }
 
-uhttpd_disabled_by_profile() {
-	[ "$(uci -q get profile.main.mode)" = "smarthome" ] || return 1
-	local s
-	for s in $(uci -q get profile.main.disable); do
-		[ "$s" = "uhttpd" ] && return 0
-	done
-	return 1
+sta_connected() {
+	# A carrier, Ethernet lease, or IPv6-only registration is not a successful Wi-Fi setup.
+	[ -n "$(interface_ip wwan)" ]
 }
 
 start_fallback_services() {
-	/etc/init.d/dnsmasq start >/dev/null 2>&1 &&
+	# uhttpd binds only the AP address; asynchronous wifi reload is not proof of readiness.
+	[ "$(interface_ip ap)" = 10.10.10.254 ] &&
+		/etc/init.d/dnsmasq start >/dev/null 2>&1 &&
 		/etc/init.d/uhttpd start >/dev/null 2>&1
 }
 
@@ -45,15 +42,17 @@ set_fallback_ap() {
 }
 
 enable_fallback_ap() {
-	set_fallback_ap "$1" 0 && start_fallback_services || return 1
-	logger -t wifi-fallback-ap "Fallback AP 'AudioPro-C3-Setup' active at 10.10.10.254"
+	set_fallback_ap "$1" 0
+}
+
+stop_setup_services() {
+	/etc/init.d/uhttpd stop >/dev/null 2>&1 || :
+	/etc/init.d/dnsmasq stop >/dev/null 2>&1 || :
 }
 
 disable_fallback_ap() {
-	set_fallback_ap "$1" 1 || return 1
-	uhttpd_disabled_by_profile && /etc/init.d/uhttpd stop >/dev/null 2>&1
-	/etc/init.d/dnsmasq stop >/dev/null 2>&1
-	logger -t wifi-fallback-ap "Fallback AP disabled. Resumed client STA mode."
+	stop_setup_services
+	set_fallback_ap "$1" 1
 }
 
 monitor() {
@@ -71,25 +70,38 @@ monitor() {
 		disabled=$(uci -q get wireless.ap_iface.disabled || true)
 		present=0
 		iw dev phy0-ap0 info >/dev/null 2>&1 && present=1
-		if is_connected; then
-			no_ap_for=0
+		if ! setup_active; then
+			if [ -f "$SETUP_STATE/wireless.before" ]; then
+				# The original STA settings remain available after an unsuccessful window.
+				stop_setup_services
+				if setup_restore && wifi reload >/dev/null 2>&1; then setup_forget; fi
+			elif [ "$disabled" != 1 ] || [ "$present" -eq 1 ]; then
+				disable_fallback_ap "$disabled" || logger -t wifi-fallback-ap "Could not close the setup AP; will retry"
+			elif [ "$portal" -eq 1 ]; then
+				stop_setup_services
+			fi
+			no_ap_for=$GRACE_PERIOD
 			portal=0
-			if [ "$disabled" != 1 ] || [ "$present" -eq 1 ]; then
-				disable_fallback_ap "$disabled" || logger -t wifi-fallback-ap "Could not disable the setup AP; will retry"
+		elif [ "$disabled" = 1 ] && [ -f "$SETUP_STATE/attempt" ] && sta_connected; then
+			# Wait for the already requested AP shutdown; do not reload a successful STA.
+			if [ "$present" -eq 0 ]; then
+				stop_setup_services
+				setup_forget
+				no_ap_for=$GRACE_PERIOD
+				portal=0
 			fi
 		elif [ "$disabled" != 1 ] && [ "$present" -eq 1 ]; then
 			no_ap_for=0
 			# The AP may already be up at boot, even with its portal stopped by the profile.
 			if [ "$portal" -eq 0 ] && start_fallback_services; then
 				portal=1
+				logger -t wifi-fallback-ap "Setup portal active at 10.10.10.254"
 			fi
 		else
 			portal=0
 			if [ "$no_ap_for" -ge "$GRACE_PERIOD" ]; then
 				no_ap_for=0
-				if enable_fallback_ap "$disabled"; then
-					portal=1
-				else
+				if ! enable_fallback_ap "$disabled"; then
 					logger -t wifi-fallback-ap "Could not enable the setup AP; will retry"
 				fi
 			else

@@ -28,7 +28,7 @@ recover_hidden_network() {
 	local ssid
 	ssid=$(uci -q get wireless.sta_iface.ssid || echo "your-network")
 
-	logger -t wifi-fastboot "Link lost or not associated after ${WATCHDOG_TIMEOUT}s. Triggering directed probe scan for SSID: ${ssid}..."
+	logger -t wifi-fastboot "Link lost or not associated after ${WATCHDOG_TIMEOUT}s. Trying directed Wi-Fi scan."
 	# Hidden APs do not answer broadcast probes; directed scan forces immediate probe response
 	iw dev "$iface" scan ssid "$ssid" >/dev/null 2>&1
 }

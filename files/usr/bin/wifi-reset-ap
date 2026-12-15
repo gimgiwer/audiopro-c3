@@ -1,27 +1,39 @@
 #!/bin/sh
-# Recovery path behind the web ui's "reset wifi" button: puts the setup AP back
-# on the air (10.10.10.254) when the home network is gone. The sta section is
-# left alone on purpose - no reason to throw away a link that might still work.
+# Deliberate commissioning, from trusted Ethernet maintenance. No AP key in argv.
+set -eu
+umask 077
+# shellcheck source=files/usr/lib/audiopro/setup_lease.sh
+. /usr/lib/audiopro/setup_lease.sh
 
-AP_SSID=$(uci -q get wireless.ap_iface.ssid || echo "AudioPro-C3-Setup")
-AP_KEY=$(uci -q get wireless.ap_iface.key)
-
-uci -q delete wireless.ap_iface
-uci set wireless.ap_iface=wifi-iface
-uci set wireless.ap_iface.device='radio0'
-uci set wireless.ap_iface.network='ap'
-uci set wireless.ap_iface.mode='ap'
-uci set wireless.ap_iface.ssid="$AP_SSID"
-if [ -n "$AP_KEY" ]; then
-	uci set wireless.ap_iface.encryption='psk2'
-	uci set wireless.ap_iface.key="$AP_KEY"
-else
-	uci set wireless.ap_iface.encryption='none'
+if [ "${1:-}" != --arm ] || [ "$#" -ne 1 ]; then
+	printf '%s\n' 'Usage: wifi-reset-ap --arm (trusted Ethernet only)' >&2
+	exit 1
 fi
-uci set wireless.ap_iface.isolate='1'
-uci set wireless.radio0.channel='auto'
-uci set wireless.sta_iface.disabled='1'
-uci set wireless.ap_iface.disabled='0'
-uci commit wireless
 
-wifi reload
+security=$(uci -q get wireless.ap_iface.encryption)
+key=$(uci -q get wireless.ap_iface.key)
+if [ "$security" != psk2 ] || [ "${#key}" -lt 16 ] || [ "${#key}" -gt 63 ]; then
+	printf '%s\n' 'A private, unit-specific WPA2 setup password (16–63 characters) must be installed first.' >&2
+	exit 1
+fi
+unset key
+if [ "$(uci -q get wireless.ap_iface.disabled)" != 1 ]; then
+	printf '%s\n' 'Setup AP must be disabled before starting a new setup window.' >&2
+	exit 1
+fi
+mkdir -m 700 "$SETUP_STATE" || exit 1
+if ! cp /etc/config/wireless "$SETUP_STATE/wireless.before" ||
+		! printf '%s\n' "$(( $(setup_uptime) + SETUP_MAX_SECONDS ))" >"$SETUP_STATE/deadline"; then
+	setup_forget
+	exit 1
+fi
+if ! uci -q set wireless.sta_iface.disabled=1 ||
+		! uci -q set wireless.ap_iface.disabled=0 ||
+		! uci -q commit wireless || ! wifi reload >/dev/null 2>&1; then
+	if setup_restore; then
+		setup_forget
+		wifi reload >/dev/null 2>&1 || :
+	fi
+	exit 1
+fi
+printf '%s\n' 'C3 Wi-Fi setup armed for ten minutes. Keep the wired recovery link connected.'
