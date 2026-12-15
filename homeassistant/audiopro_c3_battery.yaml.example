@@ -1,0 +1,109 @@
+# Not an active package. Copy to packages/ only after the deployment gates in
+# docs/C3_BATTERY_TELEMETRY.md are met. Never point it at the admin API.
+rest:
+  - resource: !secret c3_battery_status_url
+    headers:
+      Authorization: !secret c3_battery_read_authorization
+    verify_ssl: true
+    scan_interval: 30
+    timeout: 3
+    sensor:
+      - name: "Audio Pro C3 battery feed"
+        unique_id: audiopro_c3_battery_feed
+        value_template: >-
+          {% set v = value_json if value_json is defined else none %}
+          {% set keys = ['external_power', 'mcu_low', 'percent', 'sample_age_s'] %}
+          {% set valid = v is mapping and v.keys() | list | sort == keys
+            and (v.external_power is none or v.external_power is boolean)
+            and v.mcu_low is boolean
+            and ((v.percent is none and v.sample_age_s is none)
+              or (v.percent is integer and 0 <= v.percent <= 100
+                and v.sample_age_s is integer and v.sample_age_s >= 0)) %}
+          {{ 'ready' if valid else 'invalid' }}
+        json_attributes:
+          - percent
+          - external_power
+          - sample_age_s
+          - mcu_low
+
+template:
+  - sensor:
+      - name: "Audio Pro C3 battery percent"
+        unique_id: audiopro_c3_battery_percent
+        device_class: battery
+        state_class: measurement
+        unit_of_measurement: "%"
+        availability: >-
+          {% set s = 'sensor.audio_pro_c3_battery_feed' %}
+          {% set p = state_attr(s, 'percent') %}
+          {{ is_state(s, 'ready') and p is integer and 0 <= p <= 100 }}
+        state: >-
+          {{ state_attr('sensor.audio_pro_c3_battery_feed', 'percent') }}
+        attributes:
+          external_power: >-
+            {{ state_attr('sensor.audio_pro_c3_battery_feed', 'external_power') }}
+          sample_age_s: >-
+            {{ state_attr('sensor.audio_pro_c3_battery_feed', 'sample_age_s') }}
+
+input_boolean:
+  audiopro_c3_battery_notice_sent:
+    name: "Audio Pro C3 low battery notice sent"
+    icon: mdi:battery-alert
+    # Intentionally omit initial: preserve the latch across restarts.
+
+automation:
+  - id: audiopro_c3_low_battery_notice
+    alias: "Audio Pro C3: low battery notice"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.audio_pro_c3_battery_feed
+      - trigger: homeassistant
+        event: start
+    variables:
+      feed: sensor.audio_pro_c3_battery_feed
+      latch: input_boolean.audiopro_c3_battery_notice_sent
+    conditions:
+      - condition: template
+        value_template: "{{ is_state(feed, 'ready') }}"
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {% set p = state_attr(feed, 'percent') %}
+                  {% set age = state_attr(feed, 'sample_age_s') %}
+                  {{ is_state(latch, 'on') and p is integer and 21 <= p <= 100
+                     and age is integer and 0 <= age <= 120
+                     and state_attr(feed, 'mcu_low') is sameas false }}
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.audiopro_c3_battery_notice_sent
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: audiopro_c3_low_battery
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {% set p = state_attr(feed, 'percent') %}
+                  {% set age = state_attr(feed, 'sample_age_s') %}
+                  {{ is_state(latch, 'off') and state_attr(feed, 'external_power') is sameas false
+                     and (state_attr(feed, 'mcu_low') is sameas true
+                       or (p is integer and 0 <= p <= 15 and age is integer and 0 <= age <= 120)) }}
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: audiopro_c3_low_battery
+                  title: "Audio Pro C3: низкий заряд"
+                  message: >-
+                    {% set p = state_attr(feed, 'percent') %}
+                    {% set age = state_attr(feed, 'sample_age_s') %}
+                    {% if p is integer and 0 <= p <= 15 and age is integer and 0 <= age <= 120 %}
+                      Осталось {{ p }}%. Подключи питание.
+                    {% else %}
+                      Колонка сообщила о низком заряде. Подключи питание.
+                    {% endif %}
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.audiopro_c3_battery_notice_sent

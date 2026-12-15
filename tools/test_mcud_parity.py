@@ -312,6 +312,115 @@ def run_panel(
         return schema, [idle, active]
 
 
+def battery_entry() -> None:
+    serial = Path("/dev/ttyS0")
+    master, slave = pty.openpty()
+    next_master, next_slave = pty.openpty()
+    serial.symlink_to(os.ttyname(slave))
+    CMD_FIFO.unlink(missing_ok=True)
+    # A legitimate legacy cache is not a hardware report from this session.
+    Path("/tmp/battery_status").write_text("MCU+BAT+017\n")
+    with tempfile.TemporaryFile() as logs:
+        candidate = subprocess.Popen(
+            [*QEMU, "/candidate", "-m", "-k", "0", "-l", "0"],
+            env={**os.environ, "MCUD_BATTERY_TELEMETRY": "1"},
+            stdout=logs,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            wait_for_file(CMD_FIFO)
+            boot = read_for(master, 0.9)
+            check(b"AXX+BAT+GET" in boot, boot)
+            check(
+                '"battery_status":{}' in ubus("-v", "list", "mcud").stdout,
+                "missing local RPC",
+            )
+            check(call("status")["battery"] == 17, "legacy cache changed")
+
+            def state(percent, power, low=False):
+                deadline = time.monotonic() + 1.5
+                while True:
+                    payload = json.loads(str(call("battery_status")["payload"]))
+                    if (
+                        payload["percent"],
+                        payload["external_power"],
+                        payload["mcu_low"],
+                    ) == (percent, power, low):
+                        check(
+                            set(payload)
+                            == {"percent", "external_power", "mcu_low", "sample_age_s"},
+                            payload,
+                        )
+                        if percent is None:
+                            check(payload["sample_age_s"] is None, payload)
+                        else:
+                            check(
+                                type(payload["sample_age_s"]) is int
+                                and payload["sample_age_s"] >= 0,
+                                payload,
+                            )
+                        return payload
+                    check(time.monotonic() < deadline, payload)
+
+            state(None, None)
+            gate = os.open(CMD_FIFO, os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                os.write(gate, b"MCU+BAT+015\nMCU+BAT+OFF\n")
+            finally:
+                os.close(gate)
+            deadline = time.monotonic() + 1.5
+            while call("status")["battery"] != 15:
+                check(time.monotonic() < deadline, "FIFO never reached legacy state")
+            state(None, None)
+
+            os.write(master, b"MCU+BAT+020\n")
+            state(20, None)
+            os.write(master, b"MCU+BAT+OFF\nMCU+BAT+LOW\n")
+            state(20, False, True)
+            os.write(master, b"MCU+BAT+015\nMCU+BAT+018\n")
+            old = state(18, False, True)
+            time.sleep(1.05)
+            new = state(18, False, True)
+            check(new["sample_age_s"] >= old["sample_age_s"] + 1, (old, new))
+            os.write(master, b"MCU+BAT+101\n")
+            state(18, False, True)
+            os.write(master, b"MCU+BAT+021\n")
+            state(21, False)
+            os.write(master, b"MCU+BAT++ON\n")
+            state(21, True)
+            check(not read_for(master, 0.12), "telemetry or polling wrote UART")
+
+            serial.unlink()
+            serial.symlink_to(os.ttyname(next_slave))
+            os.close(master)
+            master = -1
+            state(None, None)
+            resumed = read_for(next_master, 1.4)
+            check(b"AXX+MCU+VER" in resumed, resumed)
+            state(None, None)
+            os.write(next_master, b"MCU+BAT+100\n")
+            state(100, None)
+            print(
+                "optional battery RPC: startup, real UART only, age, low, recovery and disconnect passed"
+            )
+        except Exception:
+            logs.seek(0)
+            print(logs.read().decode(errors="replace")[-4000:])
+            raise
+        finally:
+            candidate.terminate()
+            try:
+                check(
+                    candidate.wait(timeout=2) == 0,
+                    "battery candidate did not exit cleanly",
+                )
+            finally:
+                serial.unlink()
+                for fd in [master, slave, next_master, next_slave]:
+                    if fd >= 0:
+                        os.close(fd)
+
+
 def main() -> None:
     check(socket.if_nameindex() == [(1, "lo")], "test requires private loopback")
     Path("/etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\n")
@@ -333,6 +442,8 @@ def main() -> None:
             )
             check(trial["Threads"] <= ref["Threads"], "candidate added worker threads")
         print("boot + UART -> TCP CLI + source switching + ubus + MQTT + FIFO passed")
+        if os.getenv("MCUD_TEST_BATTERY") == "1":
+            battery_entry()
     finally:
         daemon.terminate()
         daemon.wait(timeout=2)

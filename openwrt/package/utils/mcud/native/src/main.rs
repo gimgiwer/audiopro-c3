@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "openwrt"))]
+mod battery;
 mod config;
 #[cfg(any(test, feature = "openwrt"))]
 mod ma;
@@ -24,7 +26,9 @@ mod ubus;
 
 fn main() -> std::process::ExitCode {
     let result = config::Config::parse(std::env::args_os().skip(1)).and_then(|cfg| {
-        run(cfg.with_ma_panel_presets(std::env::var_os("MCUD_MA_PANEL_PRESETS").as_deref()))
+        run(cfg
+            .with_ma_panel_presets(std::env::var_os("MCUD_MA_PANEL_PRESETS").as_deref())
+            .with_battery_telemetry(std::env::var_os("MCUD_BATTERY_TELEMETRY").as_deref()))
     });
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

@@ -21,6 +21,7 @@ pub(crate) struct Config {
     pub ma_step: i32,
     pub ma_owns: bool,
     pub ma_panel_presets: u8,
+    pub battery_telemetry: bool,
 }
 
 impl Default for Config {
@@ -45,6 +46,7 @@ impl Default for Config {
             ma_step: 5,
             ma_owns: false,
             ma_panel_presets: 0,
+            battery_telemetry: false,
         }
     }
 }
@@ -59,6 +61,11 @@ impl Config {
                 0
             });
         }
+        self
+    }
+
+    pub fn with_battery_telemetry(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
+        self.battery_telemetry = setting == Some(std::ffi::OsStr::new("1"));
         self
     }
 
@@ -151,6 +158,24 @@ mod tests {
         for invalid in ["0", "05", "1,", "1, 2", "1,5", "1,button play"] {
             assert_eq!(mask(invalid), 0);
         }
+    }
+
+    #[test]
+    fn battery_is_off_by_default_and_requires_explicit_one() {
+        use std::ffi::OsStr;
+        assert!(!Config::default().battery_telemetry);
+        for value in ["", "0", "true", "1 "] {
+            assert!(
+                !Config::default()
+                    .with_battery_telemetry(Some(OsStr::new(value)))
+                    .battery_telemetry
+            );
+        }
+        assert!(
+            Config::default()
+                .with_battery_telemetry(Some(OsStr::new("1")))
+                .battery_telemetry
+        );
     }
 
     #[test]

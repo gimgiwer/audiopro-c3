@@ -156,6 +156,7 @@ unsafe extern "C" {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rpc {
     Status,
+    BatteryStatus,
     Volume,
     Source,
     Mute,
@@ -195,7 +196,9 @@ const NETWORK_POLICY: [Policy; 3] = [
 
 type MethodInfo = (&'static CStr, Rpc, &'static [Policy]);
 
-fn methods() -> [MethodInfo; 9] {
+const METHOD_COUNT: usize = 10;
+
+fn methods() -> [MethodInfo; METHOD_COUNT] {
     [
         (c"status", Rpc::Status, &[]),
         (c"set_volume", Rpc::Volume, &VOLUME_POLICY),
@@ -206,6 +209,8 @@ fn methods() -> [MethodInfo; 9] {
         (c"trigger_preset", Rpc::Preset, &PRESET_POLICY),
         (c"transport", Rpc::Transport, &TRANSPORT_POLICY),
         (c"poweroff", Rpc::PowerOff, &[]),
+        // Optional append-only entry; the default registered surface is unchanged.
+        (c"battery_status", Rpc::BatteryStatus, &[]),
     ]
 }
 
@@ -368,11 +373,11 @@ pub(crate) struct Ubus {
     context: NonNull<Context>,
     object: NonNull<Object>,
     kind: NonNull<ObjectType>,
-    methods: NonNull<[Method; 9]>,
+    methods: NonNull<[Method; METHOD_COUNT]>,
 }
 
 impl Ubus {
-    pub fn open() -> io::Result<Self> {
+    pub fn open(battery_telemetry: bool) -> io::Result<Self> {
         // SAFETY: global uloop is used by this one process thread.
         if unsafe {
             uloop_handle_sigchld = false;
@@ -398,17 +403,18 @@ impl Ubus {
             }
         }))));
         let method_ptr = methods.as_ptr().cast::<Method>();
+        let n_methods = (METHOD_COUNT - usize::from(!battery_telemetry)) as c_int;
         let kind = NonNull::from(Box::leak(Box::new(ObjectType {
             name: c"mcud".as_ptr(),
             id: 0,
             methods: method_ptr,
-            n_methods: 9,
+            n_methods,
         })));
         // SAFETY: the C object starts as all null links/callbacks and zero scalars.
         let mut object: Box<Object> = Box::new(unsafe { std::mem::zeroed() });
         object.name = c"mcud".as_ptr();
         object.methods = method_ptr;
-        object.n_methods = 9;
+        object.n_methods = n_methods;
         object.kind = kind.as_ptr();
         let object = NonNull::from(Box::leak(object));
         let bus = Self {

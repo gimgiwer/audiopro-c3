@@ -19,6 +19,12 @@ impl Daemon {
                 reply.bool(c"mute", self.muted);
                 self.power_policy(reply);
             }
+            (Rpc::BatteryStatus, _) => {
+                let Some(battery) = &self.battery_telemetry else {
+                    return ubus::NOT_FOUND;
+                };
+                reply.text(c"payload", &battery.json(now));
+            }
             (Rpc::Volume, [Arg::Int(level)]) => {
                 self.set_volume(*level, now);
                 reply.int(c"volume", self.visible_volume());
