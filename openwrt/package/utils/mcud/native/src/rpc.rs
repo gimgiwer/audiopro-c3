@@ -13,6 +13,7 @@ impl Daemon {
             (Rpc::Status, _) => {
                 reply.bool(c"power", true);
                 reply.int(c"volume", self.visible_volume());
+                reply.text(c"ma_status_feed", self.ma.status_feed());
                 reply.text(c"mcu_version", &self.panel.version);
                 reply.text(c"source", self.panel.source.name());
                 reply.int(c"battery", self.panel.battery_pct);
@@ -130,7 +131,7 @@ impl Daemon {
                     _ => false,
                 };
                 if sent {
-                    self.ma_send(STATUS_QUERY);
+                    self.ma_legacy_readback(false);
                 }
                 sent
             }

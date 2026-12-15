@@ -58,15 +58,19 @@ procd_set_param() {
             mock_started=1
             if [ "$mock_service" = mcud ]; then
                 printf '%s\n' "$@" > /tmp/mcud-command
-                rm -f /tmp/mcud-presets /tmp/mcud-standalone-preset-rpc
+                rm -f /tmp/mcud-presets /tmp/mcud-standalone-preset-rpc /tmp/mcud-event-status
             fi
             ;;
         env)
             if [ "$mock_service" = mcud ]; then
-                case "$2" in
-                    MCUD_MA_PANEL_PRESETS=*) printf '%s\n' "$2" > /tmp/mcud-presets ;;
-                    MCUD_STANDALONE_PRESET_RPC=*) printf '%s\n' "$2" > /tmp/mcud-standalone-preset-rpc ;;
-                esac
+                shift
+                for setting in "$@"; do
+                    case "$setting" in
+                        MCUD_MA_PANEL_PRESETS=*) printf '%s\n' "$setting" > /tmp/mcud-presets ;;
+                        MCUD_STANDALONE_PRESET_RPC=*) printf '%s\n' "$setting" > /tmp/mcud-standalone-preset-rpc ;;
+                        MCUD_MA_EVENT_STATUS=*) printf '%s\n' "$setting" > /tmp/mcud-event-status ;;
+                    esac
+                done
             fi
             ;;
     esac
@@ -119,7 +123,7 @@ match args:
 REPLAY = r"""
 set -eu
 enable_all() {
-    rm -f /etc/rc.d/* /tmp/running-* /tmp/trace /tmp/mcud-presets /tmp/mcud-standalone-preset-rpc
+    rm -f /etc/rc.d/* /tmp/running-* /tmp/trace /tmp/mcud-presets /tmp/mcud-standalone-preset-rpc /tmp/mcud-event-status
     for script in /etc/init.d/*; do
         [ "$(basename "$script")" = rcS ] || /etc/rc.common "$script" enable
     done
@@ -154,6 +158,7 @@ test -L /etc/rc.d/S90librespot
 test -L /etc/rc.d/S15squeezelite
 test "$(uci -q get librespot.main.enabled)" = 1
 test -z "$(uci -q get mcud.main.ma_panel_presets)"
+test "$(uci -q get mcud.main.ma_event_status)" = 0
 test "$(uci -q get mcud.main.arbiter_policy)" = lifo
 /etc/init.d/rcS S boot
 grep -q '^start squeezelite$' /tmp/trace
@@ -162,7 +167,8 @@ test ! -e /etc/rc.d/S90librespot
 test ! -e /tmp/mcud-presets
 test ! -e /tmp/mcud-standalone-preset-rpc
 grep -qx -- '-o' /tmp/mcud-command
-printf '%s\n' 'smarthome first boot: no local audio registered; MCUD presets default off'
+test ! -e /tmp/mcud-event-status
+printf '%s\n' 'smarthome first boot: no local audio registered; optional MCUD bridges default off'
 
 # Check the cached-path scheduler and a stale/explicit direct librespot start.
 rm -f /tmp/fixture-uci.json
@@ -176,8 +182,10 @@ printf '%s\n' 'cached boot paths and direct start: local Spotify cannot register
 
 # The packaged mcud init, not a local replacement, receives the opt-in slots.
 uci -q set mcud.main.ma_panel_presets=2,4
+uci -q set mcud.main.ma_event_status=1
 /etc/init.d/mcud restart
 grep -qx 'MCUD_MA_PANEL_PRESETS=2,4' /tmp/mcud-presets
+grep -qx 'MCUD_MA_EVENT_STATUS=1' /tmp/mcud-event-status
 test ! -e /tmp/mcud-standalone-preset-rpc
 
 # Explicit transitions: old renderer stops before the next owner starts.
@@ -190,6 +198,7 @@ grep -q '^start shairport-sync$' /tmp/trace
 test ! -e /tmp/running-squeezelite
 test ! -e /tmp/mcud-presets
 grep -qx 'MCUD_STANDALONE_PRESET_RPC=1' /tmp/mcud-standalone-preset-rpc
+test ! -e /tmp/mcud-event-status
 reject '^-o$' /tmp/mcud-command
 reject '^-A$' /tmp/mcud-command
 
@@ -200,6 +209,7 @@ test ! -e /tmp/running-librespot
 test -e /tmp/running-squeezelite
 test "$(grep -n '^stop librespot$' /tmp/trace | cut -d: -f1)" -lt      "$(grep -n '^start squeezelite$' /tmp/trace | cut -d: -f1)"
 grep -qx 'MCUD_MA_PANEL_PRESETS=2,4' /tmp/mcud-presets
+grep -qx 'MCUD_MA_EVENT_STATUS=1' /tmp/mcud-event-status
 test ! -e /tmp/mcud-standalone-preset-rpc
 printf '%s\n' 'explicit standalone/smarthome transitions: previous renderer stops first; presets only smarthome'
 
@@ -214,6 +224,7 @@ grep -q '^start librespot$' /tmp/trace
 reject '^start squeezelite$' /tmp/trace
 test ! -e /tmp/mcud-presets
 grep -qx 'MCUD_STANDALONE_PRESET_RPC=1' /tmp/mcud-standalone-preset-rpc
+test ! -e /tmp/mcud-event-status
 printf '%s\n' 'standalone first boot: local service registers; no MA renderer start'
 """
 
