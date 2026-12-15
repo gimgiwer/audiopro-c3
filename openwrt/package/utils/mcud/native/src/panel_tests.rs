@@ -157,6 +157,39 @@ fn mcu_mirrors_sources_and_ignores_external_transport() {
 }
 
 #[test]
+fn fresh_wifi_requires_plm_on_each_uart_connection() {
+    use Action::*;
+    let mut r = Replay::new();
+
+    assert_eq!(r.panel.confirmed_source(), None);
+    r.expect(20, "MCU+M2S+001", &[]);
+    r.expect(30, "MCU+PLM+GET", &[Report(Tag::Plm, 0)]);
+    r.expect(
+        40,
+        "MCU+M2S+011",
+        &[Tx(b"AXX+M2S+007\n"), Tx(b"AXX+M2S+011\n")],
+    );
+    r.expect(50, "MCU+PLM+00", &[]);
+    assert_eq!(r.panel.confirmed_source(), None);
+    r.expect(60, "MCU+PLM+000", &[]);
+    assert_eq!(r.panel.confirmed_source(), Some(super::Source::Wifi));
+    r.expect(70, "MCU+PLM+000", &[]);
+    assert_eq!(r.panel.confirmed_source(), Some(super::Source::Wifi));
+    r.panel.forget_confirmed_source();
+    r.expect(80, "MCU+M2S+001", &[]);
+    assert_eq!(r.panel.confirmed_source(), None);
+    r.expect(90, "MCU+PLM+000", &[]);
+    assert_eq!(r.panel.confirmed_source(), Some(super::Source::Wifi));
+    r.expect(100, "MCU+PLM+002", &[]);
+    assert_eq!(r.panel.confirmed_source(), None);
+    r.expect(110, "MCU+PLM+000", &[]);
+    r.expect(120, "MCU+M2S+013", &[Activity, Source(super::Source::Aux)]);
+    assert_eq!(r.panel.confirmed_source(), None);
+    r.expect(130, "MCU+PLM+005", &[]);
+    assert_eq!(r.panel.confirmed_source(), Some(super::Source::Aux));
+}
+
+#[test]
 fn volume_counter_echo_defer_and_large_jumps() {
     use Action::*;
     let mut r = Replay::new();

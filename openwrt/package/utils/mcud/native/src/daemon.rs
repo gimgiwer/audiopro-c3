@@ -12,6 +12,7 @@ use crate::mixer::Mixer;
 use crate::mqtt::{self, Mqtt};
 use crate::os::{Fifo, Uart, Watchdog};
 use crate::panel::{Action, BatteryAlert, Panel, Snapshot, Source, Transport};
+use crate::source_lease::SourceLease;
 use crate::ubus::{self, Arg, Reply, Rpc, Ubus};
 
 const TTY: &str = "/dev/ttyS0";
@@ -69,6 +70,7 @@ struct Daemon {
     fifo: Fifo,
     read: Reader,
     panel: Panel,
+    source_lease: Option<SourceLease>,
     actions: Vec<Action>,
     effects: Vec<Event>,
     children: Vec<Child>,
@@ -107,6 +109,17 @@ struct Daemon {
 impl Daemon {
     fn open(cfg: Config) -> io::Result<Self> {
         let now = Instant::now();
+        let source_lease = match SourceLease::open() {
+            Ok(lease) => Some(lease),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::other("another Rust mcud owns the source lease"));
+            }
+            Err(err) => {
+                eprintln!("mcud: source lease unavailable: {err}");
+                None
+            }
+        };
+        update_source_mirror(None);
         let uart = Uart::open(Path::new(TTY))?;
         let fifo = Fifo::open(Path::new(FIFO))?;
         let volume = read_state(VOLUME_FILE)
@@ -137,6 +150,7 @@ impl Daemon {
             fifo,
             read: Reader::default(),
             panel,
+            source_lease,
             actions: Vec::with_capacity(8),
             effects: Vec::new(),
             children: Vec::new(),
@@ -189,9 +203,26 @@ impl Daemon {
         }
     }
 
+    fn publish_source(&mut self, source: Option<Source>) {
+        if let Some(lease) = &self.source_lease
+            && let Err(err) = lease.set(source)
+        {
+            // Dropping the fd revokes this record even when its old bytes remain.
+            self.source_lease = None;
+            eprintln!("mcud: source lease revoked: {err}");
+        }
+        update_source_mirror(source);
+    }
+
+    fn clear_source(&mut self) {
+        self.panel.forget_confirmed_source();
+        self.publish_source(None);
+    }
+
     fn serial_error(&mut self, err: io::Error) {
         eprintln!("mcud: UART: {err}; reopening in one second");
         self.uart = None;
+        self.clear_source();
         self.read = Reader::default();
         self.playback_mirror = PlaybackMirror::default();
         self.uart_retry = Instant::now() + Duration::from_secs(1);
@@ -228,7 +259,7 @@ impl Daemon {
         });
         self.sync_playback_to_mcu(self.mixer.is_some());
         self.sync_volume(Instant::now());
-        self.tx(b"AXX+MCU+VER\nAXX+BAT+GET\n");
+        self.tx(b"AXX+MCU+VER\nAXX+BAT+GET\nAXX+PLM+GET\n");
     }
 
     fn visible_volume(&self) -> i32 {
@@ -572,6 +603,7 @@ impl Daemon {
 
     fn frame(&mut self, frame: &[u8], now: Instant) {
         let old = self.panel.source;
+        let old_confirmed = self.panel.confirmed_source();
         let env = Snapshot {
             sta: self.sta,
             ra0: self.ra0,
@@ -587,6 +619,10 @@ impl Daemon {
         let ms = self.clock(now);
         let mut actions = std::mem::take(&mut self.actions);
         self.panel.frame(frame, ms, env, &mut actions);
+        let confirmed = self.panel.confirmed_source();
+        if old_confirmed != confirmed {
+            self.publish_source(confirmed);
+        }
         for &action in &actions {
             match action {
                 Action::Tx(data) => self.tx(data),
@@ -601,7 +637,6 @@ impl Daemon {
                         self.ma_send(STATUS_QUERY);
                     }
                     self.sensor("source", source.name());
-                    let _ = persist(SOURCE_FILE, format!("{}\n", source.name()).as_bytes());
                     self.effects.push(Event::Source);
                     self.metadata();
                 }
@@ -662,6 +697,9 @@ impl Daemon {
                             let frame = self.read.frame;
                             if let Some(len) = frame.iter().position(|&b| b == 0) {
                                 self.frame(&frame[..len], now);
+                            }
+                            if self.uart.is_none() || self.poweroff {
+                                break;
                             }
                         }
                     }
@@ -879,7 +917,7 @@ impl Daemon {
             match Uart::open(Path::new(TTY)) {
                 Ok(uart) => {
                     self.uart = Some(uart);
-                    self.tx(b"AXX+MCU+RDY\nAXX+MCU+VER\n");
+                    self.tx(b"AXX+MCU+RDY\nAXX+MCU+VER\nAXX+PLM+GET\n");
                     self.sync_playback_to_mcu(self.playing);
                 }
                 Err(err) => self.serial_error(err),
@@ -1037,6 +1075,8 @@ impl Daemon {
 
     fn shutdown(&mut self) {
         const STEP: Duration = Duration::from_millis(50);
+        self.clear_source();
+        self.source_lease = None;
         if self.poweroff {
             let _ = Command::new("killall")
                 .args(["-TERM", "librespot", "shairport-sync", "squeezelite"])
@@ -1165,6 +1205,17 @@ fn read_state(path: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(128).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn update_source_mirror(source: Option<Source>) {
+    // This text file is a legacy web UI interface, not proof the MCU is online.
+    let bytes = match source {
+        Some(Source::Wifi) => b"wifi\n".as_slice(),
+        Some(Source::Bluetooth) => b"bluetooth\n",
+        Some(Source::Aux) => b"aux\n",
+        None => b"unknown\n",
+    };
+    let _ = persist(SOURCE_FILE, bytes);
 }
 
 fn persist(path: &str, bytes: &[u8]) -> io::Result<()> {

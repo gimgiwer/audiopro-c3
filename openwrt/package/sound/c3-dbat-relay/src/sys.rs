@@ -7,7 +7,7 @@ use core::{
 
 use crate::policy::{LEN, Relay, local_ipv4, port};
 
-const SOURCE: &CStr = c"/tmp/audio_source";
+const SOURCE: &CStr = c"/tmp/mcud-source.live";
 const ROOT: &CStr = c"/tmp/c3-dbat";
 const INGRESS: &CStr = c"/tmp/c3-dbat/frames";
 const NAME: &CStr = c"frames";
@@ -218,14 +218,22 @@ fn wifi_source() -> bool {
     // SAFETY: geteuid reads process metadata only.
     if info.st_uid != unsafe { libc::geteuid() }
         || info.st_mode & libc::S_IFMT != libc::S_IFREG
-        || info.st_mode & 0o022 != 0
+        || info.st_mode & 0o777 != 0o600
     {
         return false;
     }
-    let mut source = [0_u8; 6];
-    // SAFETY: source buffer is writable, includes room to detect trailing bytes.
+    let mut source = [0_u8; 2];
+    // SAFETY: valid read buffer, with room to detect trailing bytes.
     let size = unsafe { libc::read(fd.0, source.as_mut_ptr().cast(), source.len()) };
-    size == 5 && source[..5] == *b"wifi\n"
+    if size != 1 || source[0] != b'W' {
+        return false;
+    }
+    // SAFETY: the live fd is ours. Only a conflicting exclusive lease counts
+    // as active; an acquired lock or any other failure rejects a stale record.
+    unsafe {
+        libc::flock(fd.0, libc::LOCK_SH | libc::LOCK_NB) != 0
+            && *libc::__errno_location() == libc::EWOULDBLOCK
+    }
 }
 
 fn wait_ms(pending: i32) -> i32 {
@@ -296,9 +304,13 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
     Some(())
 }
 
-fn fail(msg: &[u8]) -> c_int {
+fn note(msg: &[u8]) {
     // SAFETY: stderr sees only static diagnostics.
     unsafe { libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len()) };
+}
+
+fn fail(msg: &[u8]) -> c_int {
+    note(msg);
     1
 }
 
@@ -339,6 +351,9 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     let Some(udp) = destination(ip, port) else {
         return fail(b"c3-dbat-relay: UDP destination unavailable\n");
     };
+    if !wifi_source() {
+        note(b"c3-dbat-relay: no confirmed Wi-Fi from Rust mcud; output gated\n");
+    }
     if run(&input, &udp).is_some() {
         0
     } else {

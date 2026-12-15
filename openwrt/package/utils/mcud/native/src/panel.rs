@@ -179,6 +179,7 @@ pub(crate) struct Snapshot {
 
 pub(crate) struct Panel {
     pub(crate) source: Source,
+    confirmed_source: Option<Source>,
     pub(crate) charging: bool,
     pub(crate) battery_pct: i32,
     pub(crate) version: String,
@@ -194,6 +195,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             source: Source::Wifi,
+            confirmed_source: None,
             charging: false,
             battery_pct: 100,
             version: String::new(),
@@ -231,6 +233,21 @@ fn debounce(last: &mut Option<u64>, now: u64) -> bool {
 }
 
 impl Panel {
+    pub(crate) fn forget_confirmed_source(&mut self) {
+        self.confirmed_source = None;
+    }
+
+    pub(crate) fn confirmed_source(&self) -> Option<Source> {
+        self.confirmed_source
+    }
+
+    fn source_hint(&mut self, source: Source, out: &mut Vec<Action>) {
+        if self.confirmed_source.is_some_and(|known| known != source) {
+            self.forget_confirmed_source();
+        }
+        self.adopt(source, out);
+    }
+
     pub(crate) fn restore_battery(&mut self, frame: &[u8]) -> bool {
         let Some(percent) = std::str::from_utf8(frame)
             .ok()
@@ -309,8 +326,12 @@ impl Panel {
             self.version.clear();
             self.version.push_str(&version[..version.len().min(15)]);
         } else if let Some(code) = cmd.strip_prefix("PLM+") {
-            if let Some(source) = decimal(code).and_then(Source::from_plm) {
-                self.adopt(source, out);
+            if let Some(value) = decimal(code) {
+                let source = Source::from_plm(value);
+                self.confirmed_source = if code.len() == 3 { source } else { None };
+                if let Some(source) = source {
+                    self.adopt(source, out);
+                }
             }
         } else if let Some(level) = cmd.strip_prefix("VOL+") {
             if let Some(level) = percentage(level) {
@@ -330,11 +351,11 @@ impl Panel {
         } else {
             match cmd {
                 "M2S+011" => {
-                    self.adopt(Source::Wifi, out);
+                    self.source_hint(Source::Wifi, out);
                     out.extend([Tx(b"AXX+M2S+007\n"), Tx(b"AXX+M2S+011\n")]);
                 }
-                "M2S+012" => self.adopt(Source::Bluetooth, out),
-                "M2S+013" => self.adopt(Source::Aux, out),
+                "M2S+012" => self.source_hint(Source::Bluetooth, out),
+                "M2S+013" => self.source_hint(Source::Aux, out),
                 "S2M+011" => out.extend([Tx(b"AXX+S2M+007\n"), Tx(b"AXX+S2M+011\n")]),
                 "M2S+008" | "S2M+008" => out.extend([Activity, Tx(b"AXX+POW+000\n")]),
                 "BAT++ON" | "BAT+ON" => self.charge(true, out),
