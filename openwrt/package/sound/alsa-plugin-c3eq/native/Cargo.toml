@@ -9,6 +9,9 @@ publish = false
 name = "asound_module_pcm_c3eq"
 crate-type = ["cdylib"]
 
+[features]
+dbat-tap = []
+
 [dependencies]
 libc = { version = "=0.2.191", default-features = false }
 

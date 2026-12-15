@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -ne 1 ] || [ -z "${OPENWRT_BUILDROOT:-}" ]; then
-	echo "Usage: OPENWRT_BUILDROOT=/path/to/sdk $0 /path/to/libasound_module_pcm_c3eq.so" >&2
+	echo "Usage: OPENWRT_BUILDROOT=/path/to/sdk $0 /path/to/libasound_module_pcm_c3eq.so (or libasound_module_pcm_c3tap.so)" >&2
 	exit 2
 fi
 root=$(CDPATH='' cd -P "$(dirname -- "$0")/.." && pwd)
@@ -38,8 +38,12 @@ CARGO_ENCODED_RUSTFLAGS=$CARGO_ENCODED_RUSTFLAGS${sep}-Clink-arg=-Wl,-z,now,-z,r
 export STAGING_DIR RUSTC CARGO_TARGET_DIR CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER
 export CARGO_ENCODED_RUSTFLAGS
 
+case "$out" in
+*/libasound_module_pcm_c3tap.so) set -- --features dbat-tap ;;
+*) set -- ;;
+esac
 "$cargo" build --manifest-path "$manifest" --locked --offline \
-	-Zbuild-std=core --target mipsel-unknown-linux-musl --release
+	-Zbuild-std=core --target mipsel-unknown-linux-musl --release "$@"
 tmp=$(mktemp "$dest/.c3eq-rust.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
