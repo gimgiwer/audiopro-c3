@@ -40,7 +40,7 @@ BACKUP = "c3-palette-push-rollback-v2"
 ORIGINAL = "provider-with-status.py"
 ENROLLMENT = "owned-pair.sha256"
 PAIR = c3_palette_lms.PAIR_NAME
-OPERATIONS = ("check", "apply", "rollback")
+OPERATIONS = ("check", "apply", "rollback", "revoke-enrollment")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -253,6 +253,20 @@ def action_at(
         seen = disk(root, data, mac)
         if op == "check" or (op, seen.kind) == ("rollback", "events"):
             return _result(seen, False, False)
+        if op == "revoke-enrollment":
+            # Revocation only: preserve the running provider/renderers. A
+            # partial classification is acceptable solely for its missing key.
+            if seen.helper is None or volume.digest(seen.provider) != STAGE[PROVIDER]:
+                raise ValueError(
+                    "No exact palette push stack for enrollment-only revoke"
+                )
+            if seen.enrollment is None:
+                return _result(seen, False, False)
+            _revoke(data, mac, seen.enrollment)
+            dormant = disk(root, data, mac)
+            if dormant.paired or dormant.kind != "push":
+                raise ValueError("Enrollment withdrawal not verified")
+            return _result(dormant, True, False)
         if op == "apply" and seen.kind == "push":
             if record is not None:
                 raise ValueError("No-op apply cannot enroll or overwrite a live pair")
@@ -324,7 +338,8 @@ def remote_main(
             if phase == "idle":
                 status.spotify_idle(mac)
             return 0
-        status.native_peers(mac, peer, idle=False)
+        if op != "revoke-enrollment":
+            status.native_peers(mac, peer, idle=False)
 
         def quiet():
             status.native_peers(mac, peer, idle=True)
@@ -456,12 +471,12 @@ def main() -> int:
                 raise ValueError("Invalid host, peer alias, or container label")
         if not palette.ID_PATTERN.fullmatch(args.expect_container_id):
             raise ValueError("The exact full approved MA container ID is required")
-        if args.action != "check" and not args.quiet_window_confirmed:
+        if args.action in ("apply", "rollback") and not args.quiet_window_confirmed:
             raise ValueError(
                 "Owner-confirmed quiet window for all MA audio is required"
             )
-        if args.action == "check" and args.restart:
-            raise ValueError("Read-only check cannot restart")
+        if args.action in ("check", "revoke-enrollment") and args.restart:
+            raise ValueError("Check and enrollment-only revocation cannot restart")
         if args.action != "apply" and (
             args.stage is not None
             or args.paired_rust is not None
@@ -517,7 +532,8 @@ def main() -> int:
                 program(payload, key),
             )
 
-        c3(idle=args.action != "check")
+        if args.action != "revoke-enrollment":
+            c3(idle=args.action != "check")
         if status.container_generation(args.host, args.container, before[0]) != before:
             raise status.GenerationChanged(
                 "MA changed while checking the live C3 event-status peer"
@@ -541,6 +557,10 @@ def main() -> int:
             raise ValueError("Exact stage receipt unrecognized; no restart")
         want = b"push" if args.action == "apply" else b"events"
         if args.action == "check":
+            return 0
+        if args.action == "revoke-enrollment":
+            if match[1] != b"push" or match[3] != b"0":
+                raise ValueError("Enrollment-only withdrawal receipt unverified")
             return 0
         if match[1] != want or (match[2], match[3]) == (b"0", b"1"):
             raise ValueError("Requested verified disk state not confirmed; no restart")
