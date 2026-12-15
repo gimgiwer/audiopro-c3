@@ -189,8 +189,13 @@ class PalettePush:
         return "k" + self._tag(b"ack", client, server).hex()
 
     def _event(self, event: Any) -> None:
-        if self.active is not None and event.object_id == self.status.target:
-            self._schedule(self.active)
+        c = self.active
+        if c is not None and event.object_id == self.status.target:
+            # MA's bus uses an unordered subscriber set. Publish any changed
+            # authoritative mode before the color on their shared TCP writer.
+            if c.bound is not None and self.status.active is c.bound:
+                self.status._schedule(c.bound)
+            self._schedule(c)
 
     def _schedule(self, c: Connection) -> None:
         if c.pending is None:

@@ -225,7 +225,10 @@ def test_native_events_keep_idle_quiet_and_renew_without_art_read(ma_fixture, tm
             await tx(w, "c3pal1 a" + wire_tag("fetch", C, b"L" * 16).hex() + " ?")
             assert (await rx(r)).strip().endswith(" x")
             f.player.state.playback_state = "playing"
-            f.mass.signal_event(Event.PLAYER_UPDATED, MAC, data=NS(stale=True))
+            # Force the otherwise unordered Python set to deliver palette first.
+            feed._event(NS(object_id=MAC))
+            f.status._player_event(NS(object_id=MAC))
+            assert snapshot(await rx(r))[1]["mode"] == "play"
             seq, kind, colors = await palette_update(r)
             assert (seq, kind, colors[0]) == (1, 0, 3)
             assert len(calls) == 1
