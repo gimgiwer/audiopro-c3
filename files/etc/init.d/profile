@@ -18,9 +18,9 @@
 # because standalone starts them in list order. That file's own comments do not
 # survive the first `uci commit profile`, which is why this is written here.
 #
-# START=99 and the name matters: boot-order runs at S99 too, so anything we turn
-# off has to be turned off after it. "profile" sorts after "boot-order" and
-# before "shairport-sync"/"squeezelite", which is exactly the window we need.
+# profile-early removes off-profile boot links before any audio service.
+# Reconcile the persistent flags and activate the intended services late,
+# after boot-order and the network. The same start command switches profiles.
 START=99
 
 # Unlinking from rc.d is not enough for a service whose own init script honours a
@@ -39,6 +39,19 @@ set_enabled() {
 	return 0
 }
 
+set_service() {
+	local svc="$1" enabled="$2" script="/etc/init.d/$1"
+	[ -x "$script" ] || return 0
+	set_enabled "$svc" "$enabled"
+	if [ "$enabled" -eq 1 ]; then
+		"$script" enable 2>/dev/null
+		"$script" running 2>/dev/null || "$script" start
+	else
+		"$script" disable 2>/dev/null
+		"$script" running 2>/dev/null && "$script" stop
+	fi
+}
+
 start() {
 	local mode list svc want have
 
@@ -46,32 +59,19 @@ start() {
 	config_get mode main mode standalone
 	config_get list main disable ""
 
-	for svc in $list; do
-		[ -x "/etc/init.d/$svc" ] || continue
-		if [ "$mode" = "smarthome" ]; then
-			set_enabled "$svc" 0
-			"/etc/init.d/$svc" disable 2>/dev/null
-			"/etc/init.d/$svc" running 2>/dev/null && "/etc/init.d/$svc" stop
-		else
-			set_enabled "$svc" 1
-			"/etc/init.d/$svc" enable 2>/dev/null
-			"/etc/init.d/$svc" running 2>/dev/null || "/etc/init.d/$svc" start
-		fi
-	done
-
-	# Squeezelite is disabled in standalone to save 5.2MB RAM and avoid LMS reconnect storms
-	if [ -x "/etc/init.d/squeezelite" ]; then
-		if [ "$mode" = "standalone" ]; then
-			set_enabled "squeezelite" 0
-			/etc/init.d/squeezelite disable 2>/dev/null
-			/etc/init.d/squeezelite running 2>/dev/null && /etc/init.d/squeezelite stop
-		else
-			set_enabled "squeezelite" 1
-			/etc/init.d/squeezelite enable 2>/dev/null
-			/etc/init.d/squeezelite running 2>/dev/null || /etc/init.d/squeezelite start
-		fi
+	if [ "$mode" = "smarthome" ]; then
+		for svc in $list; do
+			set_service "$svc" 0
+		done
+		set_service squeezelite 1
+	else
+		# Drop the MA renderer before the local Connect/AirPlay/DLNA services
+		# start. Reverse transitions already stop the local services first.
+		set_service squeezelite 0
+		for svc in $list; do
+			set_service "$svc" 1
+		done
 	fi
-
 
 	# With no rival source there is no reason to ever hand the level back to
 	# Master, so tell mcud. Only on a real change - this also runs on every boot.

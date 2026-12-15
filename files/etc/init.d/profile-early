@@ -1,0 +1,29 @@
+#!/bin/sh /etc/rc.common
+# shellcheck shell=dash
+
+# UCI defaults have run at S10. Remove off-profile links before rcS reaches
+# the players, without starting services or writing UCI on the early path.
+# The shell rcS checks each expanded path before executing it. OpenWrt procd's
+# cached boot queue also executes those paths by name later. Unlinking the old
+# names works on the first boot; creating new names would not dispatch them.
+# shellcheck disable=SC2034 # Read by rc.common.
+START=11
+
+boot() {
+	local mode disabled service
+
+	config_load profile
+	config_get mode main mode ""
+	case "$mode" in
+		smarthome) config_get disabled main disable "" ;;
+		standalone) disabled=squeezelite ;;
+		*) return 0 ;;
+	esac
+	for service in $disabled; do
+		case "$service" in
+			''|.*|*[!A-Za-z0-9_.-]*) continue ;;
+		esac
+		[ -x "/etc/init.d/$service" ] && "/etc/init.d/$service" disable
+	done
+	return 0
+}
