@@ -20,6 +20,7 @@ pub(crate) struct Config {
     pub ma_port: u16,
     pub ma_step: i32,
     pub ma_owns: bool,
+    pub ma_panel_presets: u8,
 }
 
 impl Default for Config {
@@ -43,11 +44,24 @@ impl Default for Config {
             ma_port: 9090,
             ma_step: 5,
             ma_owns: false,
+            ma_panel_presets: 0,
         }
     }
 }
 
 impl Config {
+    pub fn with_ma_panel_presets(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
+        if let Some(value) = setting {
+            self.ma_panel_presets = value.to_str().and_then(preset_mask).unwrap_or_else(|| {
+                eprintln!(
+                    "mcud: invalid MA panel presets; expected slots 1..4 separated by commas"
+                );
+                0
+            });
+        }
+        self
+    }
+
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Self> {
         let mut args = args.into_iter();
         let mut config = Self::default();
@@ -95,6 +109,18 @@ impl Config {
     }
 }
 
+fn preset_mask(value: &str) -> Option<u8> {
+    if value.is_empty() {
+        return Some(0);
+    }
+    value.split(',').try_fold(0, |mask, slot| {
+        let [n @ b'1'..=b'4'] = slot.as_bytes() else {
+            return None;
+        };
+        Some(mask | 1 << (n - b'1'))
+    })
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
@@ -109,6 +135,23 @@ fn port(value: i32, fallback: u16) -> io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_preset_slots_are_opt_in_and_checked_as_one_setting() {
+        use std::ffi::OsStr;
+        assert_eq!(Config::default().ma_panel_presets, 0);
+        let mask = |value| {
+            Config::default()
+                .with_ma_panel_presets(Some(OsStr::new(value)))
+                .ma_panel_presets
+        };
+        assert_eq!(mask(""), 0);
+        assert_eq!(mask("2,4,2"), 0b1010);
+        assert_eq!(mask("1,2,3,4"), 0b1111);
+        for invalid in ["0", "05", "1,", "1, 2", "1,5", "1,button play"] {
+            assert_eq!(mask(invalid), 0);
+        }
+    }
 
     #[test]
     fn procd_flags() {
