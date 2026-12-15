@@ -251,7 +251,7 @@ def test_host_transaction_never_restarts_a_noop_or_busy_state(
             return NS(
                 returncode=0,
                 stderr=b"",
-                stdout=b"C3 palette push disk: push; changed="
+                stdout=b"MA 2.10.16, aioslimproto 3.2.3\nC3 palette push disk: push; changed="
                 + bit
                 + b"; reload="
                 + bit
@@ -285,3 +285,54 @@ def test_host_transaction_never_restarts_a_noop_or_busy_state(
     assert install.main() == count and calls == commands
     if mutation == "restart-unknown":
         assert "no retry" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("op", "receipt", "code"),
+    (
+        ("check", b"events; changed=0; reload=0; paired=0\n", 0),
+        ("check", b"events; changed=1; reload=0; paired=0\n", 2),
+        ("revoke-enrollment", b"push; changed=1; reload=0; paired=0\n", 0),
+        ("revoke-enrollment", b"push; changed=1; reload=1; paired=0\n", 2),
+    ),
+)
+def test_exact_live_version_prelude_for_read_and_revoke(monkeypatch, op, receipt, code):
+    ident = "a" * 64
+    monkeypatch.setattr(
+        install.sys,
+        "argv",
+        [
+            "install",
+            "--" + op,
+            "--expect-container-id",
+            ident,
+            "--player-mac",
+            "02:00:00:00:00:42",
+            "--expect-c3-peer",
+            "192.0.2.42",
+        ],
+    )
+    monkeypatch.setattr(
+        install.status, "container_generation", lambda *_: (ident, 12, 0)
+    )
+    monkeypatch.setattr(install, "c3_gate", lambda *_, **__: None)
+    monkeypatch.setattr(
+        install.status,
+        "wait_restart",
+        lambda *_, **__: pytest.fail("unexpected restart"),
+    )
+    line = b"C3 palette push disk: " + receipt
+    for prelude, expected in (
+        (b"MA 2.10.16, aioslimproto 3.2.3\n", code),
+        (b"", 2),
+        (b"MA 2.10.16, aioslimproto 3.2.2\n", 2),
+        (b"unsolicited\nMA 2.10.16, aioslimproto 3.2.3\n", 2),
+    ):
+        monkeypatch.setattr(
+            install.ssh,
+            "ssh",
+            lambda *_, _prelude=prelude: NS(
+                returncode=0, stdout=_prelude + line, stderr=b""
+            ),
+        )
+        assert install.main() == expected
