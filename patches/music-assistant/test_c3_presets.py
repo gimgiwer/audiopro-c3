@@ -379,9 +379,28 @@ def test_rust_uart_wire_to_native_ma_queue(
     transcript = json.loads(Path(fixture).read_text())
     wire = transcript.pop("native")
     assert len(wire) == 1
+    # Shell harness independently asserts frames for each physical action;
+    # remove the positive transport cases before verifying no-op preset rows.
+    for name in (
+        "cold_before_preset",
+        "expired_preset_toggle",
+        "default_cold",
+        "source_change_cold",
+    ):
+        assert transcript.pop(name) == [f"{C3} power 1", f"{C3} button play"]
+    toggle_wire = transcript["recent_preset_toggle"][0]
+    for name in (
+        "recent_preset_toggle",
+        "recent_second_toggle",
+        "ordinary_paused_toggle",
+    ):
+        assert transcript.pop(name) == [f"{C3} button play_pause"]
+    assert transcript.pop("preset_before_source_change") == wire
     assert set(transcript) == {
         "aux",
+        "aux_play",
         "bluetooth",
+        "bluetooth_play",
         "default",
         "hold",
         "not_owned",
@@ -399,6 +418,25 @@ def test_rust_uart_wire_to_native_ma_queue(
             f.player.state.playback_state = spotify_state
         await f.replay_line(f"{wire[0]}\n".encode())
         expected = [(C3, f.preset_uri, "replace")] if spotify_state is None else []
+        assert f.played == expected
+
+        # Exact MA chooses the gesture from its current source/player state,
+        # not the old Rust-side LMS mode used to produce this wire command.
+        method = methods(preset_files.player_controller, "cmd_play_pause")
+        f.players.cmd_play_pause = method["cmd_play_pause"].__get__(f.players)
+        f.players._get_player_with_redirect = f.players.get_player
+        commands = []
+
+        async def pause(player_id):
+            commands.append(("pause", player_id))
+
+        async def play(player_id):
+            commands.append(("play", player_id))
+
+        f.players.cmd_pause = pause
+        f.players.cmd_play = play
+        await f.replay_line(f"{toggle_wire}\n".encode())
+        assert commands == [("play" if spotify_state == "paused" else "pause", C3)]
         assert f.played == expected
 
     asyncio.run(replay())
