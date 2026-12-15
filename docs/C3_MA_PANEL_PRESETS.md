@@ -1,6 +1,6 @@
 # C3 panel presets with Music Assistant
 
-**Offline prototype.** Defaults are unchanged. Only the optional native Rust daemon understands the new preset selection; neither the C daemon nor the existing live MA build gains new behavior simply by installing this source.
+**Opt-in candidate, verified only offline.** Defaults are unchanged. Only the optional native Rust daemon understands the new preset selection; neither the C daemon nor the existing live MA build gains new behavior simply by building this source.
 
 ## Behavior
 
@@ -28,7 +28,26 @@ The example requires a matching transport-only source fixture. The generator pri
 | `spotify_connect/provider.py` | verified installed volume-bridge source | unchanged |
 | `spotify_connect/soloist/backend.py` | verified installed volume-bridge source | unchanged |
 
-The current transport and volume installers deliberately reject the new player hash. **Do not edit their checks, overwrite a live venv, or mix the PulseAudio buffer experiment into these files.** Release requires a separate reviewed, version-pinned transaction that checks the full matrix and unchanged backups, stages the new player file and verifies that the volume source is untouched, and supplies its own check/apply/rollback. Rollback must first restore the transport-only SHA for that ID so existing volume and transport tools recognize their baselines again. Only then may those independent fixes be rolled back, volume first. The prototype is a local generator, not that installer.
+## Guarded preset transaction
+
+`patches/music-assistant/c3_preset_install.py` is separate from the offline generator. Its prerequisites are the exact active transport **and** volume fixes for the same target: all three volume modules, their pinned stock backups, the transport's pinned stock backup, and the original CLI. That intentionally rejects a bare stock install, a partial install, source/version drift, a different player, and the overlapping PulseAudio experiment. No speaker firmware or MA settings are touched by this installer.
+
+The transaction locks the package directory with the same lock as the volume installer. It holds no new backup or helper files in the server: `player.py.c3-backup` plus the target deterministically reconstruct the transport-only original. Applying or rolling back stages and atomically renames **only** `player.py`, preserves its owner/mode, then rechecks it and all unchanged files. The check is read-only. Source replacements (other than the add-on itself) must not run concurrently.
+
+From the repo root, after verifying the SSH host key and substituting the exact nonzero unicast direct C3 ID reported by MA:
+
+```sh
+python patches/music-assistant/c3_preset_install.py --player-mac "$C3_PLAYER_ID" --check
+# Use with playback idle; restart affects all MA clients.
+python patches/music-assistant/c3_preset_install.py --player-mac "$C3_PLAYER_ID" --apply --restart
+python patches/music-assistant/c3_preset_install.py --player-mac "$C3_PLAYER_ID" --check
+# If needed, restore transport-only source without removing the volume fix.
+python patches/music-assistant/c3_preset_install.py --player-mac "$C3_PLAYER_ID" --rollback --restart
+```
+
+The check prints a verified disk state: `presets` (0) or `transport-only` (1). Read the state line as well as the exit code: SSH/Docker failures may also return nonzero. `--host`/`HA_HOST` and `--container`/`CONTAINER` select the SSH host and container. The host key must already be known and independently verified. Without `--restart` only disk changes; the running process is unchanged. With it, the tool checks the update succeeded before restarting the **same** Docker ID. If the restart fails or times out it exits 3, makes one read-only disk check on that same ID and neither retries the restart nor claims the active code. A stopped container may prevent reading disk. Verify container health and the renderer connection before considering a real rollout complete; even a successful Docker restart is not an audio check.
+
+The old independent transport/volume installers expect the transport-only player SHA. Do not edit their checks, overwrite a venv by hand or mix the PulseAudio buffer experiment into these files. If removing those independent fixes, roll back **presets first**, then volume, then transport. An add-on recreation replaces its installed source; check the new version and restore prerequisites deliberately.
 
 ## Reproduce offline
 
@@ -40,6 +59,6 @@ MA_FIXTURE=/path/to/stock-site-packages C3_PRESET_WIRE="$PWD/wire.json" \
   python -m pytest -q patches/music-assistant
 ```
 
-The Python suite feeds the captured wire command to the **exact** aioslimproto Telnet parser, candidate player callback and MA queue entry point with the real re-entrant playback locks. The renderer and source ownership are mocked: there is no actual Spotify session, physical wake or listening test. For a minimal MA fixture, `MA_QUEUE_FIXTURE` may separately point at the root containing exact 2.10.16 `music_assistant/controllers/player_queues/{controller,helpers}.py`. Tests never fetch packages or contact a service. Without `C3_PRESET_WIRE`, the three QEMU-to-MA replay cases skip.
+The Python suite feeds the captured wire command to the **exact** aioslimproto Telnet parser, candidate player callback and MA queue entry point with the real re-entrant playback locks. The renderer and source ownership are mocked: there is no actual Spotify session, physical wake or listening test. For a minimal MA fixture, `MA_QUEUE_FIXTURE` may separately point at the root containing exact 2.10.16 `music_assistant/controllers/player_queues/{controller,helpers}.py`. Tests never fetch packages or contact a real service. `test_c3_preset_install.py` invokes the public entry point only with a fake SSH executable and disposable package files; it simulates partial staging, source drift, and Docker restart failure. Without `C3_PRESET_WIRE`, the three QEMU-to-MA replay cases skip.
 
 References: [MA native queues](https://github.com/music-assistant/server/blob/2.10.16/music_assistant/controllers/player_queues/controller.py), [MA player config](https://github.com/music-assistant/server/blob/2.10.16/music_assistant/controllers/config/players.py), [MA Spotify provider](https://github.com/music-assistant/server/blob/2.10.16/music_assistant/providers/spotify_connect/provider.py), [Soloist state API](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api).
