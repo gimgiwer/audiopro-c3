@@ -49,11 +49,8 @@ observations verifies a physical recovery procedure or authorizes flashing.
   0x10 = 0x00001003   (RX DMA enabled)
   ```
 * **Key Takeaway for OpenWrt Porting:**
-  - There is **no external I2C audio codec chip** connected directly to ALSA (in stock it is `noop`, in OpenWrt 5.15 it maps to `linux,spdif-dit` / `CONFIG_SND_SOC_SPDIF=y` with `simple-audio-card`).
-  - The configured Linux playback path is MT76x8 I²S TX to a
-    PCM5102A-compatible DAC. The historical claim of a Linux-controlled
-    TAS57xx on this path is not supported by the observed card/bus or by
-    the current DTS. This does not identify all chips on the main board.
+  - The stock ALSA driver registered playback and capture through a dummy codec. The current DTS uses `simple-audio-card` with the playback-only `ti,pcm5102a` driver. The current ALSA card exposes one playback PCM and no capture PCM.
+  - Network audio from the current Music Assistant profile goes through Squeezelite, the ALSA `squeeze_in` and `squeeze_srv` controls, Master, and dmix to the SoC's I²S TX. Neither the old dummy codec nor the current playback driver identifies all chips on the main board. The claimed Linux-controlled TAS57xx is not supported by the observed card or DTS.
   - The SoC DMA controller (`CONFIG_DMA_RALINK=y` / `Ralink_DMA` on IRQ 7) is mandatory for continuous I2S streaming without dropouts.
 
 ---
@@ -139,12 +136,7 @@ to.
 
 Our own `patches/835-asoc-add-mt7620-support.patch` already carries that bit:
 `I2S_REG_CFG1_EXTLBK BIT(30)` at `CFG1` offset `0x18`, plus the whole RX side
-(`CFG0_RX_EN BIT(20)`, `capture_dma_data`, RX threshold/overrun interrupts). The
-card is playback-only because the PCM5102A is a playback-only codec, and there is
-no `devmem` on the device, so the bit needed a driver-side knob. The patch now
-registers a boolean kcontrol, `I2S External Loopback`, which sets `EXTLBK` and
-`RX_EN` together and reapplies them from `trigger()` — the START case masks `CFG1`
-down to the format bits and would otherwise wipe the loopback on every stream.
+(`CFG0_RX_EN BIT(20)`, `capture_dma_data`, RX threshold/overrun interrupts). The card exposes no capture PCM with the current codec binding. The `I2S External Loopback` control changes `EXTLBK` and `RX_EN` in the driver; it does not create a capture device. The driver reapplies the bits on stream start because the format setup would otherwise clear `EXTLBK`.
 
 Measured on the running board:
 
@@ -164,13 +156,21 @@ does not establish a capture path. Proving one requires board-level tracing or
 a known input signal observed at the Linkplay RX pin / captured as PCM. Until
 then, no AUX/Bluetooth audio is promised to the light analyzer.
 
-There is model-specific positive evidence: [the C3 manual's Restreaming
-section](https://fccid.io/m/23ec9f532d224997ac921f7ae8d77c6c1b60c0d028afdb3bdeca4a3ee14be294.pdf#page=9)
-documents sending a connected input to grouped speakers over Wi-Fi. Alongside
-the 2021 `asoundrc`/`asoundrc_48k` capture endpoint and controller capture
-threads, this makes stock line-in capture a credible lead. It does not disclose
-the C3 board's signal route, confirm Bluetooth restreaming separately, or make
-that stream accessible in the current playback-only OpenWrt image.
+[The C3 manual's Restreaming section](https://manuals.plus/m/23ec9f532d224997ac921f7ae8d77c6c1b60c0d028afdb3bdeca4a3ee14be294.pdf#page=9) documents sending a connected input to grouped speakers over Wi-Fi. The 2021 controller has separate capture and capture-to-playback threads with ALSA read and write calls, and distinguishes grouped from standalone line-in. That is evidence for stock line-in capture, not a record of what reached the input of this board's Linkplay module.
+
+[The A28 module spec, §§2.1 and 2.3](https://device.report/m/453cbe8d599cbc9c2352602cb3dd224beeb6a15d2ca2c1ce458d512f574ec9f3) documents separate I²S input and output pins and several ways to route AUX and Bluetooth through an external codec. It does not show which nets this speaker uses. The exact AUX and Bluetooth routes, the availability of Bluetooth restreaming, and the behavior of each local input with the Linkplay module asleep remain unverified.
+
+### 2.3 Boot and network indicators
+
+The 2021 controller has distinct boot-complete and ready messages. Its network handlers keep station state (`STA`), setup AP (`RA0`), Ethernet (`ETH`) and Internet access (`WWW`) separate. Station codes `000`–`002` cover down, connected and connecting. Codes `003`–`007` distinguish join failure, wrong password, unsupported network, missing router and DHCP failure. The setup AP has its own no-link, link and unlink values.
+
+The Rust RPC carries station, AP and failure states but has no independent Internet field. The boot and interface hooks infer station, Internet and Ethernet status from the IPv4 default route. A working LAN route can therefore look like working Internet, and a route change is not the same as an Ethernet cable event. No physical LED color, blink pattern or recovery behavior follows from the protocol table alone. See the [acceptance checklist](C3_STOCK_PARITY.md).
+
+### 2.4 Standby, wake and battery reports
+
+The 2021 parser distinguishes MCU standby (`POW+SAV`), wake (`POW+RES`) and power-off. Its battery handling separates charge-on, charge-off, the low-battery event and the numeric percentage report. These messages do not establish when the board stops its amp, disables radios or cuts power.
+
+The Rust panel parser handles power-off, charge changes, low-battery alerts and percent reports. Standby and wake still need a separate comparison against the stock event sequence; the custom idle and wake policy is not proof of stock parity.
 
 ---
 
