@@ -23,12 +23,12 @@ To connect:
 
 ```bash
 ssh root@10.10.10.254                 # no password on a fresh image
-curl http://10.10.10.254/api/status   # REST API
+curl 'http://10.10.10.254/api?action=status'
 ```
 
-The API prefix is `/api` (`uhttpd.main.lua_prefix`), served by `/www/api.lua`.
-uhttpd listens on `:80` and `:443` on both IPv4 and IPv6, so `https://` works on
-every one of those addresses too — see the networking table in the README.
+The API prefix is `/api` (`uhttpd.main.lua_prefix`), served by `/www/api.lua`. With login disabled, the API only accepts connections to the enabled setup AP at `10.10.10.254` from its own subnet. Wi-Fi setup and recovery still work there.
+
+The configured HTTP and HTTPS listeners may also serve the static page on other addresses. Its controls do not work there with login disabled, even in standalone mode. Off the setup subnet, the API requires HTTPS with login enabled; management actions still need a valid session. Do not route the setup subnet to other networks.
 
 ## 2. Joining your own Wi-Fi (station mode)
 
