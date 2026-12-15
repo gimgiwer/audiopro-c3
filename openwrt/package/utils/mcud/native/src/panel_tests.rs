@@ -1,0 +1,290 @@
+use super::*;
+
+struct Replay {
+    panel: Panel,
+    snapshot: Snapshot,
+    actions: Vec<Action>,
+}
+
+impl Replay {
+    fn new() -> Self {
+        Self {
+            panel: Panel::default(),
+            snapshot: Snapshot {
+                sta: 2,
+                ra0: 1,
+                eth: 1,
+                www: 0,
+                mic: false,
+                visible_volume: 31,
+                playing: true,
+            },
+            actions: Vec::new(),
+        }
+    }
+
+    fn expect(&mut self, now: u64, frame: &str, actions: &[Action]) {
+        self.panel
+            .frame(frame.as_bytes(), now, self.snapshot, &mut self.actions);
+        assert_eq!(self.actions, actions, "{now}: {frame}");
+    }
+}
+
+#[test]
+fn panel_opcodes_keep_the_same_transport_and_ack_order() {
+    use Action::*;
+    let mut r = Replay::new();
+
+    r.expect(
+        1000,
+        "MCU+KEY+001",
+        &[Activity, Preset(1), Tx(b"AXX+KEY+RDY\n")],
+    );
+    r.expect(
+        1030,
+        "MCU+PLY+PUS",
+        &[
+            Activity,
+            Button(super::Button::PlayPause),
+            Transport(super::Transport::Toggle),
+        ],
+    );
+    r.expect(1149, "MCU+KEY+PLPA", &[]);
+    r.expect(
+        1150,
+        "MCU+KEY+PLPA",
+        &[
+            Activity,
+            Button(super::Button::PlayPause),
+            Transport(super::Transport::Toggle),
+        ],
+    );
+    r.expect(
+        1300,
+        "MCU+PRE+004",
+        &[
+            Activity,
+            Button(super::Button::PresetHold(4)),
+            Tx(b"AXX+PRE+OK4\n"),
+        ],
+    );
+    r.expect(1420, "MCU+PRE+017", &[Activity, Tx(b"AXX+PRE+FF7\n")]);
+    r.expect(1430, "MCU+KEY+017", &[Activity, Tx(b"AXX+KEY+NIL\n")]);
+    r.expect(
+        1440,
+        "MCU+PLY+PRV",
+        &[
+            Activity,
+            Button(super::Button::Prev),
+            Transport(super::Transport::Prev),
+        ],
+    );
+    r.expect(
+        1450,
+        "MCU+PLY+NXT",
+        &[
+            Activity,
+            Button(super::Button::Next),
+            Transport(super::Transport::Next),
+        ],
+    );
+    r.expect(
+        1460,
+        "MCU+PLY-PUS",
+        &[
+            Activity,
+            Button(super::Button::Pause),
+            Transport(super::Transport::Pause),
+        ],
+    );
+    r.expect(
+        1470,
+        "MCU+PLY-PLA",
+        &[
+            Activity,
+            Button(super::Button::Resume),
+            Transport(super::Transport::Play),
+        ],
+    );
+    r.expect(1480, "MCU+PLY-STP", &[]);
+}
+
+#[test]
+fn mcu_mirrors_sources_and_ignores_external_transport() {
+    use Action::*;
+    let mut r = Replay::new();
+
+    r.expect(
+        1000,
+        "MCU+M2S+012",
+        &[Activity, Source(super::Source::Bluetooth)],
+    );
+    r.expect(1030, "MCU+PLM+006", &[]);
+    r.expect(
+        1200,
+        "MCU+PLY+PUS",
+        &[Activity, Button(super::Button::PlayPause)],
+    );
+    r.expect(1210, "MCU+PLY-NXT", &[]);
+    r.expect(
+        1220,
+        "MCU+PLY+NXT",
+        &[Activity, Button(super::Button::Next)],
+    );
+    r.expect(1230, "MCU+M2S+013", &[Activity, Source(super::Source::Aux)]);
+    r.expect(1260, "MCU+PLM+012", &[]);
+    r.expect(1290, "MCU+PLM+GET", &[Report(Tag::Plm, 5)]);
+    r.expect(1300, "MCU+PLM+004", &[]);
+    r.expect(
+        1400,
+        "MCU+M2S+011",
+        &[
+            Activity,
+            Source(super::Source::Wifi),
+            Tx(b"AXX+M2S+007\n"),
+            Tx(b"AXX+M2S+011\n"),
+        ],
+    );
+    r.expect(1410, "MCU+PLM+000", &[]);
+    r.expect(
+        1500,
+        "MCU+S2M+011",
+        &[Tx(b"AXX+S2M+007\n"), Tx(b"AXX+S2M+011\n")],
+    );
+    r.expect(1600, "MCU+S2M+008", &[Activity, Tx(b"AXX+POW+000\n")]);
+    r.expect(1700, "MCU+M2S+008", &[Activity, Tx(b"AXX+POW+000\n")]);
+    assert_eq!(r.panel.source, super::Source::Wifi);
+}
+
+#[test]
+fn volume_counter_echo_defer_and_large_jumps() {
+    use Action::*;
+    let mut r = Replay::new();
+    r.expect(4000, "MCU+VOL+020", &[]);
+    r.expect(4100, "MCU+VOL+GET", &[Report(Tag::Vol, 30)]);
+    r.expect(4200, "MCU+VOL+020", &[]);
+    r.expect(4250, "MCU+VOL+030", &[]);
+    r.expect(
+        4500,
+        "MCU+VOL+028",
+        &[Activity, AdjustVolume(-1), Button(super::Button::VolDown)],
+    );
+    assert_eq!(r.panel.volume_sync_delay(4500), 1500);
+    assert_eq!(r.panel.volume_sync_delay(5999), 1);
+    assert_eq!(r.panel.volume_sync_delay(6000), 0);
+    r.expect(
+        4550,
+        "MCU+VOL+038",
+        &[Activity, AdjustVolume(5), Button(super::Button::VolUp)],
+    );
+    r.expect(4600, "MCU+VOL+049", &[]);
+    r.expect(4700, "MCU+VOL+049", &[]);
+    r.expect(4800, "MCU+VOL+082", &[]);
+    r.expect(
+        4900,
+        "MCU+VOL+079",
+        &[Activity, AdjustVolume(-2), Button(super::Button::VolDown)],
+    );
+    r.expect(5000, "MCU+VOL+101", &[]);
+    r.expect(
+        5100,
+        "MCU+VOL+081",
+        &[Activity, AdjustVolume(1), Button(super::Button::VolUp)],
+    );
+    assert_eq!(r.panel.sync_volume(250, 7200, false), Some(100));
+    assert_eq!(r.panel.sync_volume(101, 7300, false), None);
+    assert_eq!(r.panel.sync_volume(-1, 7400, false), Some(0));
+    assert_eq!(r.panel.sync_volume(1, 7500, true), Some(0));
+}
+
+#[test]
+fn panel_polls_report_live_snapshot_and_only_power_off_shuts_down() {
+    use Action::*;
+    let mut r = Replay::new();
+    r.expect(1000, "MCU+VER+0109", &[]);
+    assert_eq!(r.panel.version, "0109");
+    r.expect(1000, "MCU+STA+GET", &[Report(Tag::Sta, 2)]);
+    r.expect(1000, "MCU+RA0+GET", &[Report(Tag::Ra0, 1)]);
+    r.expect(1000, "MCU+ETH+GET", &[Report(Tag::Eth, 1)]);
+    r.expect(1000, "MCU+WWW+GET", &[Report(Tag::Www, 0)]);
+    r.expect(1000, "MCU+MIC+GET", &[Report(Tag::Mic, 0)]);
+    r.expect(1000, "MCU+SLV+CHK", &[Tx(b"AXX+SLV+NOT\n")]);
+    r.expect(1000, "MCU+PLY+GET", &[Tx(b"AXX+PLY+001\n")]);
+    r.snapshot.playing = false;
+    r.expect(1000, "MCU+PLY+GET", &[Tx(b"AXX+PLY+000\n")]);
+    r.expect(1000, "MCU+BAT+OFF", &[Activity, Charge(false)]);
+    r.expect(1000, "MCU+PLY-STP", &[]);
+    r.expect(1000, "MCU+POW+OFF", &[Shutdown]);
+    r.expect(1000, "MCU+KEY+POW:LONG", &[Activity, Shutdown]);
+}
+
+#[test]
+fn battery_replay_keeps_reports_smoothing_and_charge_events() {
+    use Action::*;
+    let mut r = Replay::new();
+    assert!(r.panel.restore_battery(b"MCU+BAT+017\n"));
+    r.expect(
+        1000,
+        "MCU+BAT+020",
+        &[Battery {
+            percent: 17,
+            alert: None,
+        }],
+    );
+    r.expect(
+        1000,
+        "MCU+BAT+015",
+        &[Battery {
+            percent: 15,
+            alert: Some(super::BatteryAlert::Low),
+        }],
+    );
+    r.expect(
+        1000,
+        "MCU+BAT+014",
+        &[Battery {
+            percent: 14,
+            alert: None,
+        }],
+    );
+    r.expect(
+        1000,
+        "MCU+BAT+LOW",
+        &[BatteryAlert(super::BatteryAlert::Low)],
+    );
+    r.expect(1000, "MCU+BAT++ON", &[Activity, Charge(true)]);
+    assert!(r.panel.charging);
+    r.expect(
+        1000,
+        "MCU+BAT+021",
+        &[Battery {
+            percent: 21,
+            alert: Some(super::BatteryAlert::Normal),
+        }],
+    );
+    r.expect(1000, "MCU+BAT+OFF", &[Activity, Charge(false)]);
+    assert!(!r.panel.charging);
+    assert_eq!(r.panel.battery_pct, 21);
+    r.expect(1000, "MCU+BAT+101", &[]);
+    r.expect(1000, "MCU+BAT+???", &[]);
+    assert_eq!(r.panel.battery_pct, 21);
+}
+
+#[test]
+fn effect_names_match_the_legacy_mqtt_ubus_and_player_interfaces() {
+    assert_eq!(Source::Wifi.name(), "wifi");
+    assert_eq!(Source::Bluetooth.name(), "bluetooth");
+    assert_eq!(Source::Aux.name(), "aux");
+    assert_eq!(Tag::Plm.as_str(), "PLM");
+    assert_eq!(Tag::Vol.as_str(), "VOL");
+    assert_eq!(Button::PresetHold(3).name(), "preset_3_hold");
+    assert_eq!(Button::VolDown.name(), "vol_down");
+    assert!(Button::PlayPause.publish_mqtt());
+    assert!(!Button::VolDown.publish_mqtt());
+    assert!(!Button::Prev.publish_mqtt());
+    assert_eq!(Transport::Toggle.ma_button(), "button play_pause");
+    assert_eq!(Transport::Prev.ma_button(), "button rew");
+    assert_eq!(Transport::Next.ma_button(), "button fwd");
+    assert_eq!(Transport::Toggle.local(), "toggle");
+    assert_eq!(Transport::Next.local(), "next");
+}

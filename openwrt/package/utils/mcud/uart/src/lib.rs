@@ -1,12 +1,5 @@
 #![cfg_attr(not(test), no_std)]
 
-#[repr(C)]
-pub struct Reader {
-    tail: u32,
-    used: u8,
-    frame: [u8; 128],
-}
-
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
@@ -16,43 +9,13 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     abort()
 }
 
-const HEADER: &[u8; 4] = b"MCU+";
+mod frame;
+pub use frame::Reader;
 
 // The C caller owns a zeroed Reader and consumes frame before calling again.
 #[unsafe(no_mangle)]
 pub extern "C" fn mcud_uart_push(rx: &mut Reader, byte: u8) -> bool {
-    let len = match byte {
-        b'\r' | b'\n' | b'&' => {
-            rx.tail = 0;
-            core::mem::take(&mut rx.used)
-        }
-        b' '..=b'~' => {
-            rx.tail = (rx.tail << 8) | u32::from(byte);
-            if rx.tail != u32::from_be_bytes(*HEADER) {
-                if rx.used != 0 {
-                    if let Some(slot) = rx.frame.get_mut(usize::from(rx.used)) {
-                        *slot = byte;
-                    }
-                    rx.used = rx.used.saturating_add(1);
-                }
-                return false;
-            }
-            rx.frame[..4].copy_from_slice(HEADER);
-            // The previous frame already counted the first three header bytes.
-            core::mem::replace(&mut rx.used, 4).saturating_sub(3)
-        }
-        _ => {
-            rx.used = 0;
-            rx.tail = 0;
-            return false;
-        }
-    };
-    let len = usize::from(len);
-    if len <= HEADER.len() || len >= rx.frame.len() {
-        return false;
-    }
-    rx.frame[len] = 0;
-    true
+    rx.push(byte)
 }
 
 #[cfg(test)]
@@ -60,11 +23,7 @@ mod tests {
     use super::*;
 
     fn decode(bytes: &[u8]) -> Vec<Vec<u8>> {
-        let mut reader = Reader {
-            tail: 0,
-            used: 0,
-            frame: [0; 128],
-        };
+        let mut reader = Reader::default();
         let mut frames = Vec::new();
         for &byte in bytes {
             if mcud_uart_push(&mut reader, byte) {

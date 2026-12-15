@@ -33,11 +33,18 @@ ifneq ($(strip $(MCUD_UART_LIB)),)
   MCUD_UART_LDFLAGS:=-Wl,--gc-sections -lgcc_s "$(MCUD_UART_LIB)"
 endif
 
+ifneq ($(strip $(MCUD_NATIVE_BIN)),)
+# The native candidate must pass tools/test_mcud_parity.sh before packaging.
+define Build/Compile
+	$(INSTALL_BIN) "$(MCUD_NATIVE_BIN)" $(PKG_BUILD_DIR)/mcud
+endef
+else
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra $(MCUD_UART_CFLAGS) \
 		-o $(PKG_BUILD_DIR)/mcud $(PKG_BUILD_DIR)/mcud.c \
 		$(TARGET_LDFLAGS) $(MCUD_UART_LDFLAGS) -lasound -lmosquitto -lubus -lubox -lblobmsg_json
 endef
+endif
 
 # These two used to be duplicated in the image's files/ tree, which is copied
 # over the rootfs after packages install and therefore won. They drifted: the
