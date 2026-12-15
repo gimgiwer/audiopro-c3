@@ -5,6 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::battery::BatteryTelemetry;
 use crate::config::Config;
 use crate::frame::Reader;
 use crate::ma::{MaClient, MaMode, MaStatus};
@@ -72,6 +73,7 @@ struct Daemon {
     fifo: Fifo,
     read: Reader,
     panel: Panel,
+    battery_telemetry: Option<BatteryTelemetry>,
     source_lease: Option<SourceLease>,
     actions: Vec<Action>,
     effects: Vec<Event>,
@@ -144,6 +146,7 @@ impl Daemon {
             .and_then(|r| r.inspect_err(|e| eprintln!("mcud: MQTT: {e}")).ok());
         let iface = default_route();
         let net = i32::from(iface.is_some());
+        let battery_telemetry = cfg.battery_telemetry.then(BatteryTelemetry::default);
         Ok(Self {
             cfg,
             started: now,
@@ -152,6 +155,7 @@ impl Daemon {
             fifo,
             read: Reader::default(),
             panel,
+            battery_telemetry,
             source_lease,
             actions: Vec::with_capacity(8),
             effects: Vec::new(),
@@ -225,6 +229,9 @@ impl Daemon {
         eprintln!("mcud: UART: {err}; reopening in one second");
         self.uart = None;
         self.clear_source();
+        if let Some(battery) = &mut self.battery_telemetry {
+            battery.serial_lost();
+        }
         self.read = Reader::default();
         self.playback_mirror = PlaybackMirror::default();
         self.uart_retry = Instant::now() + Duration::from_secs(1);
@@ -622,7 +629,7 @@ impl Daemon {
         }
     }
 
-    fn frame(&mut self, frame: &[u8], now: Instant) {
+    fn frame(&mut self, frame: &[u8], now: Instant, from_uart: bool) {
         let old = self.panel.source;
         let old_confirmed = self.panel.confirmed_source();
         let env = Snapshot {
@@ -668,6 +675,9 @@ impl Daemon {
                 }
                 Action::Preset(n) => self.panel_preset(n),
                 Action::Charge(state) => {
+                    if from_uart && let Some(battery) = &mut self.battery_telemetry {
+                        battery.report_external_power(state);
+                    }
                     self.sensor("charging", if state { "true" } else { "false" });
                     self.effects.push(Event::Battery);
                     self.spawn(
@@ -681,7 +691,14 @@ impl Daemon {
                         ],
                     );
                 }
-                Action::Battery { percent, alert } => {
+                Action::Battery {
+                    measured,
+                    percent,
+                    alert,
+                } => {
+                    if from_uart && let Some(battery) = &mut self.battery_telemetry {
+                        battery.report_percent(measured, now);
+                    }
                     self.sensor("battery", &percent.to_string());
                     self.effects.push(Event::Battery);
                     let mut line = frame.to_vec();
@@ -691,7 +708,15 @@ impl Daemon {
                         self.battery_alert(alert);
                     }
                 }
-                Action::BatteryAlert(alert) => self.battery_alert(alert),
+                Action::BatteryAlert(alert) => {
+                    if from_uart
+                        && alert == BatteryAlert::Low
+                        && let Some(battery) = &mut self.battery_telemetry
+                    {
+                        battery.report_mcu_low();
+                    }
+                    self.battery_alert(alert);
+                }
                 Action::Shutdown => self.poweroff = true,
             }
         }
@@ -717,7 +742,7 @@ impl Daemon {
                         if self.read.push(byte) {
                             let frame = self.read.frame;
                             if let Some(len) = frame.iter().position(|&b| b == 0) {
-                                self.frame(&frame[..len], now);
+                                self.frame(&frame[..len], now, true);
                             }
                             if self.uart.is_none() || self.poweroff {
                                 break;
@@ -739,7 +764,7 @@ impl Daemon {
             {
                 self.set_volume(level, now);
             } else if line.starts_with("MCU+") {
-                self.frame(line.as_bytes(), now);
+                self.frame(line.as_bytes(), now, false);
             } else {
                 self.tx(format!("{line}\n").as_bytes());
             }
@@ -1261,7 +1286,8 @@ pub(crate) fn run(config: Config) -> io::Result<()> {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
     }
     let mut daemon = Daemon::open(config)?;
-    let mut bus = Ubus::open()
+    let battery_telemetry = daemon.battery_telemetry.is_some();
+    let mut bus = Ubus::open(battery_telemetry)
         .inspect_err(|err| eprintln!("mcud: {err}"))
         .ok();
     daemon.boot();
@@ -1279,7 +1305,7 @@ pub(crate) fn run(config: Config) -> io::Result<()> {
             break Ok(());
         }
         if bus.is_none() && now >= bus_retry {
-            bus = Ubus::open().ok();
+            bus = Ubus::open(battery_telemetry).ok();
             bus_retry = now + Duration::from_secs(2);
         }
         daemon.poll_entries(bus.as_ref(), &mut poll, &mut inputs);

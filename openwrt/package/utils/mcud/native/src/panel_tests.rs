@@ -284,6 +284,7 @@ fn battery_replay_keeps_reports_smoothing_and_charge_events() {
         1000,
         "MCU+BAT+020",
         &[Battery {
+            measured: 20,
             percent: 17,
             alert: None,
         }],
@@ -292,6 +293,7 @@ fn battery_replay_keeps_reports_smoothing_and_charge_events() {
         1000,
         "MCU+BAT+015",
         &[Battery {
+            measured: 15,
             percent: 15,
             alert: Some(super::BatteryAlert::Low),
         }],
@@ -300,6 +302,7 @@ fn battery_replay_keeps_reports_smoothing_and_charge_events() {
         1000,
         "MCU+BAT+014",
         &[Battery {
+            measured: 14,
             percent: 14,
             alert: None,
         }],
@@ -315,6 +318,7 @@ fn battery_replay_keeps_reports_smoothing_and_charge_events() {
         1000,
         "MCU+BAT+021",
         &[Battery {
+            measured: 21,
             percent: 21,
             alert: Some(super::BatteryAlert::Normal),
         }],

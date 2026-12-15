@@ -197,6 +197,7 @@ pub(crate) enum Action {
     Preset(u8),
     Charge(bool),
     Battery {
+        measured: i32,
         percent: i32,
         alert: Option<BatteryAlert>,
     },
@@ -520,7 +521,11 @@ impl Panel {
             None
         };
         self.battery_pct = percent;
-        out.push(Action::Battery { percent, alert });
+        out.push(Action::Battery {
+            measured,
+            percent,
+            alert,
+        });
     }
 }
 
