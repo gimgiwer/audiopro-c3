@@ -1,0 +1,19 @@
+[package]
+name = "c3-dbat-relay"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../../../LICENSE"
+publish = false
+
+[dependencies]
+libc = { version = "=0.2.191", default-features = false }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
