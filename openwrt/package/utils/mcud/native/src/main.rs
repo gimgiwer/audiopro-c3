@@ -18,6 +18,8 @@ mod mixer;
 #[cfg(feature = "openwrt")]
 mod mqtt;
 #[cfg(feature = "openwrt")]
+mod source_lease;
+#[cfg(feature = "openwrt")]
 mod ubus;
 
 fn main() -> std::process::ExitCode {
