@@ -12,12 +12,14 @@ all: bin/i2s_dump bin/i2s_tiny bin/telnetd bin/mcud bin/aec_bridge
 bin:
 	mkdir -p bin
 
+# The SDK and optional Rust archive can change between invocations.
+.PHONY: bin/mcud
 bin/mcud: $(MCUD_SRC) | bin
-	@if [ -n "$(OPENWRT_BUILDROOT)" ] && [ -x tools/build_mcud.sh ]; then \
-		./tools/build_mcud.sh $< $@; \
-	else \
-		$(CC) $(CFLAGS) -o $@ $< -lasound -lmosquitto -lubus -lubox -lblobmsg_json; \
-	fi
+ifneq ($(strip $(OPENWRT_BUILDROOT) $(MCUD_UART_LIB) $(wildcard openwrt-src/staging_dir)),)
+	./tools/build_mcud.sh "$<" "$@"
+else
+	$(CC) $(CFLAGS) -o $@ $< -lasound -lmosquitto -lubus -lubox -lblobmsg_json
+endif
 
 bin/aec_bridge: services/aec_bridge.c | bin
 	$(CC) $(CFLAGS) -o $@ $< -lasound -lpthread
