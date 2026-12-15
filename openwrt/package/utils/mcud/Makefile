@@ -27,10 +27,16 @@ define Build/Prepare
 	$(CP) ./src/* $(PKG_BUILD_DIR)/
 endef
 
+ifneq ($(strip $(MCUD_UART_LIB)),)
+  # Resolve the C soft-float helpers before Rust's compiler_builtins archive.
+  MCUD_UART_CFLAGS:=-DMCUD_RUST_UART
+  MCUD_UART_LDFLAGS:=-Wl,--gc-sections -lgcc_s "$(MCUD_UART_LIB)"
+endif
+
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra \
+	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra $(MCUD_UART_CFLAGS) \
 		-o $(PKG_BUILD_DIR)/mcud $(PKG_BUILD_DIR)/mcud.c \
-		$(TARGET_LDFLAGS) -lasound -lmosquitto -lubus -lubox -lblobmsg_json
+		$(TARGET_LDFLAGS) $(MCUD_UART_LDFLAGS) -lasound -lmosquitto -lubus -lubox -lblobmsg_json
 endef
 
 # These two used to be duplicated in the image's files/ tree, which is copied
