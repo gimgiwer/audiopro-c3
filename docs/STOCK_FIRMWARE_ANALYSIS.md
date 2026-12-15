@@ -102,6 +102,11 @@ where `a01controller` does the actual switch:
 014 switch_DAC_by_mcu:TFcard         017 cd
 ```
 
+Historical C3 serial captures show the MCU announcing Bluetooth with
+`M2S+012` followed by `PLM+006`, and AUX with `M2S+013` followed by
+`PLM+005`. These are source events, not audio samples. `M2S+001` appeared
+with different sources and is not sufficient to classify Wi-Fi.
+
 If the app is not up yet it falls back to `key_id_press:mode` on
 `/tmp/RequestGoheadCmd`; an unknown code goes to `/tmp/pusheventinfo` as
 `ButtonEvent:mode`. The same function is reached from the app side by
