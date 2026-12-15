@@ -27,3 +27,24 @@ MA_FIXTURE=/path/to/exact-2.10.16-sources \
     patches/music-assistant/test_c3_palette_md3_liveness.py \
     patches/music-assistant/test_c3_status_startup.py
 ```
+
+### Guarded operator transaction from the verified palette-v2 stack
+
+The dedicated MD3 installer accepts only the new four-file stage over the verified palette-v2 predecessor. It unpacks the pinned wheel and separately pinned Google Apache-2.0 license into one owner-private vendor tree (not the shared venv), verifies that tree and module origins, and requires CPython 3.14 x86_64/glibc 2.41 with the matching SOABI. It exercises a real synthetic RGBA cover through native Celebi, HCT scheme and exact golden roles before changing the provider, both inside and after restoring the temporary import path. If that self-test fails, no MD3 selector or pair is promoted and no restart occurs.
+
+```sh
+tool=patches/music-assistant/c3_palette_md3_install.py
+python3.14 -B "$tool" --check --expect-container-id "$full_ma_id" \
+  --player-mac "$c3_player" --expect-c3-peer "$c3_peer"
+
+python3.14 -B "$tool" --apply --expect-container-id "$full_ma_id" \
+  --player-mac "$c3_player" --expect-c3-peer "$c3_peer" --stage "$staged_md3" \
+  --wheel "$exact_offline_wheel" --google-license "$pinned_upstream_license" \
+  --paired-rust "$verified_mips_v2" --owner-opt-in --quiet-window-confirmed --pair-stdin --restart
+```
+
+The optional enrollment is the same existing 78-byte opaque pairing record, generated once in memory and provided through private stdin to MA and to the already pinned C3 next-play guard. No shell argument/environment/log or temporary key file in the operator workspace; the installer maintains only its protected rollback fingerprint. With an already verified matching pair omit `--pair-stdin`; it will never overwrite a pre-existing pair. Existing inactive unpaired states stage without a key only if explicitly run that way and cannot light the ball. After the same-ID restart is independently verified, arm the C3 guard with exactly the same record; wait for its authenticated push readiness before any approved renderer switch, then let its existing next-play/expiry mechanism operate. C3 status/push acceptance alone does not demonstrate a physical color.
+
+Both preflight and the immediate pre-restart gate require all supported renderers quiet and every recognized tracker inactive, including retained active-paused Soloist. If audio becomes busy after staging, the installer restores exact palette-v2 disk bytes and compare-revokes its own pair without touching the old running audio, only when both the exact container generation and target PID1 start ticks still agree. Ambiguous restart or process changes stop for inspection, never an automatic retry. `--check` reports **disk** only, not a physical A/B result.
+
+For end-of-trial pairing cleanup use the same common arguments with `--revoke-enrollment` and **no restart**; it touches only its exact created private record/receipt. For full rollback use `--rollback --quiet-window-confirmed --restart` and no stage/vendor arguments. It restores the exact former palette-v2 provider, removes only recognized MD3 files and preserves the previous v2/volume/status backups and any pre-existing pair. No-op cleanup does not restart. Restore the C3/visual trial with its separate device guard.

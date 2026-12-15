@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import threading
 import time
 from collections import OrderedDict
 from io import BytesIO
@@ -322,7 +323,8 @@ def play_session(ma_fixture, f):
 
 
 @pytest.mark.parametrize(
-    "scenario", ["sqlite", "cold", "cancel", "failed", "paused", "mutable"]
+    "scenario",
+    ["sqlite", "ready-during-disk", "cold", "cancel", "failed", "paused", "mutable"],
 )
 def test_soloist_sqlite_palette_hit_after_restart(
     ma_fixture, tmp_path, monkeypatch, scenario
@@ -340,6 +342,14 @@ def test_soloist_sqlite_palette_hit_after_restart(
         if scenario == "failed":
             replies = [reply(status=404)]
         http = Http(monkeypatch, replies)
+        queued_disk, release_disk = threading.Event(), threading.Event()
+        if scenario == "ready-during-disk":
+
+            def disk_miss(*_):
+                queued_disk.set()
+                assert release_disk.wait(2)
+
+            monkeypatch.setattr(md3, "_disk_thumb", disk_miss)
         track = play_session(ma_fixture, f)
         url = track("z" if scenario == "mutable" else "a")
         if scenario == "paused":
@@ -384,7 +394,15 @@ def test_soloist_sqlite_palette_hit_after_restart(
             assert (
                 not http.calls
             )  # Cold current state hasn't reported native readiness.
+            if scenario == "ready-during-disk":
+                assert await asyncio.to_thread(queued_disk.wait, 1)
             await native_ready(url)
+            if scenario == "ready-during-disk":
+                # The ready event gets handled before the earlier cold read returns.
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                assert feed._wanted is not None and feed._wanted.cover.native_ready
+                release_disk.set()
             wanted = (
                 [url] if cache_hit and scenario not in ("paused", "mutable") else []
             )
@@ -412,6 +430,7 @@ def test_soloist_sqlite_palette_hit_after_restart(
                 await asyncio.wait_for(color(), 0.05)
             assert http.calls == wanted
         finally:
+            release_disk.set()
             feed.close()
             f.status.close()
             if feed._job is not None:
