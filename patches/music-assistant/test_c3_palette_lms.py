@@ -21,6 +21,7 @@ import c3_palette_lms as lms
 import c3_palette_stage as stage
 import c3_preset_candidate as preset
 import c3_preset_install as preset_install
+import c3_transport as transport
 import c3_volume as volume
 import pytest
 
@@ -63,48 +64,96 @@ def test_cross_language_vectors() -> None:
         assert wire_tag(phase, c, sn, payload).hex() == expected
 
 
-def make_key(tmp_path: Path) -> Path:
-    path = tmp_path / "private_test_key"
-    path.write_bytes(KEY)
+def make_pair(directory: Path) -> Path:
+    path = directory / lms.PAIR_NAME
+    path.write_bytes(RAW_TARGET.hex().encode() + b" " + KEY.hex().encode() + b"\n")
     path.chmod(0o600)
     return path
 
 
-def test_read_only_private_key_constraints(tmp_path: Path) -> None:
-    path = make_key(tmp_path)
-    assert lms._read_key(str(path)) == KEY
-    path.chmod(0o400)
-    assert lms._read_key(str(path)) == KEY
-    path.chmod(0o644)
-    with pytest.raises(ValueError):
-        lms._read_key(str(path))
-    path.chmod(0o600)
-    symlink = path.with_name("link")
-    symlink.symlink_to(path)
-    with pytest.raises(OSError):
-        lms._read_key(str(symlink))
-    fifo = path.with_name("pipe")
-    os.mkfifo(fifo, 0o600)
-    with pytest.raises(ValueError):
-        lms._read_key(str(fifo))
-    with pytest.raises(ValueError):
-        lms._read_key(path.name)
-    for value in (b"", bytes(32), KEY + b"\n"):
-        path.write_bytes(value)
+def test_read_only_private_pair_constraints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_pair(tmp_path)
+    pair = lms._Pairing.load(tmp_path)
+    assert pair.key == KEY and pair.target == RAW_TARGET and pair.active()
+    assert KEY.hex() not in repr(pair)
+    for mode in (0o400, 0o644, 0o660):
+        path.chmod(mode)
         with pytest.raises(ValueError):
-            lms._read_key(str(path))
+            lms._Pairing.load(tmp_path)
+    assert not pair.active()
+    path.chmod(0o600)
+    assert not pair.active()  # No automatic re-enable after a revoked pair.
+    with monkeypatch.context() as different_uid:
+        different_uid.setattr(lms.os, "geteuid", lambda: path.stat().st_uid + 1)
+        with pytest.raises(ValueError):
+            lms._Pairing.load(tmp_path)
+    same_file = path.with_name("hardlink")
+    same_file.hardlink_to(path)
+    with pytest.raises(ValueError):
+        lms._Pairing.load(tmp_path)
+    same_file.unlink()
+    saved = path.with_name("saved")
+    path.rename(saved)
+    path.symlink_to(saved)
+    with pytest.raises(OSError):
+        lms._Pairing.load(tmp_path)
+    path.unlink()
+    os.mkfifo(path, 0o600)
+    with pytest.raises(ValueError):
+        lms._Pairing.load(tmp_path)
+    path.unlink()
+    saved.rename(path)
+    loaded_pair = lms._Pairing.load(tmp_path)
+    old_mode = tmp_path.stat().st_mode & 0o777
+    try:
+        tmp_path.chmod(0o775)
+        assert not loaded_pair.active()
+        with pytest.raises(ValueError):
+            lms._Pairing.load(tmp_path)
+    finally:
+        tmp_path.chmod(old_mode)
+    alt_dir = tmp_path / "subdir"
+    alt_dir.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(alt_dir, target_is_directory=True)
+    with pytest.raises(OSError):
+        lms._Pairing.load(alias)
+    with pytest.raises(ValueError):
+        lms._Pairing.load(lms.PAIR_NAME)
+    record = path.read_bytes()
+    for invalid in (
+        b"",
+        record.rstrip(),
+        record + b"A",
+        record.upper(),
+        b"0" * 12 + record[12:],
+        b"010000000001" + record[12:],
+        record[:13] + b"0" * 64 + b"\n",
+    ):
+        path.write_bytes(invalid)
+        with pytest.raises(ValueError):
+            lms._Pairing.load(tmp_path)
 
 
-def test_disabled_or_half_config_never_binds(
+def test_absent_or_invalid_pair_never_binds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.delenv(lms.KEY_FILE_ENV, raising=False)
-    monkeypatch.delenv(lms.TARGET_ENV, raising=False)
-    assert not lms.configure(None, None, type(None), lambda _: pytest.fail("installed"))
-    path = make_key(tmp_path)
-    monkeypatch.setenv(lms.KEY_FILE_ENV, str(path))
+    provider = NS(logger=logger, mass=NS(storage_path=tmp_path))
+    legacy = tmp_path / "legacy_raw"
+    legacy.write_bytes(KEY)
+    legacy.chmod(0o600)
+    monkeypatch.setenv("C3_PALETTE_KEY_FILE", str(legacy))
+    monkeypatch.setenv("C3_PALETTE_PLAYER_MAC", TARGET)
     assert not lms.configure(
-        NS(logger=logger), None, type(None), lambda _: pytest.fail("installed")
+        provider, None, type(None), lambda _: pytest.fail("installed")
+    )
+    assert "disabled" not in caplog.text
+    path = make_pair(tmp_path)
+    path.chmod(0o644)
+    assert not lms.configure(
+        provider, None, type(None), lambda _: pytest.fail("installed")
     )
     assert "disabled" in caplog.text
     assert str(path) not in caplog.text
@@ -158,10 +207,7 @@ def test_stage_preserves_exact_nonpalette_provider(
     assert (files.candidate / stage.PKG / "c3_palette_lms.py").read_bytes() == Path(
         lms.__file__
     ).read_bytes()
-    assert (
-        staged.replace(stage.HOOK.encode(), b"").replace(b"import os\n", b"", 1)
-        == files.synthetic_v2
-    )
+    assert staged.replace(stage.HOOK.encode(), b"") == files.synthetic_v2
     assert staged.index(stage.AFTER_VOLUME.encode()) < staged.index(stage.HOOK.encode())
     assert stage.HOOK.encode() in stage.render_provider(files.slim)
     canonical = volume.slim_candidate(files.slim.decode()).encode()
@@ -176,6 +222,47 @@ def test_stage_preserves_exact_nonpalette_provider(
     with pytest.raises(ValueError, match="unrecognized aioslimproto"):
         stage.stage(files.fixture, tmp_path / "refused", upstream, TARGET)
     assert not (tmp_path / "refused").exists()
+
+
+def test_strict_deployed_stage_guards_transport_volume_and_backups(
+    ma_fixture: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "fixture"
+    clean_player = (ma_fixture / volume.TRANSPORT).read_bytes()
+    files = {
+        volume.CLI: (ma_fixture / volume.CLI).read_bytes(),
+        volume.TRANSPORT: clean_player.replace(
+            transport.ANCHOR, transport.ANCHOR + transport.ROUTE
+        ),
+        volume.TRANSPORT.with_name("player.py.c3-backup"): clean_player,
+    }
+    for path, generator in preset_install.VOLUME_GENERATORS.items():
+        stock = (ma_fixture / path).read_bytes()
+        files[path] = generator(stock.decode()).encode()
+        files[path.with_name(path.name + volume.BACKUP_SUFFIX)] = stock
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    out = tmp_path / "candidate"
+    assert set(stage.stage(root, out, deployed_c3_baseline=True)) == {
+        volume.SLIM,
+        *stage.HELPERS,
+    }
+    assert (out / volume.SLIM).read_bytes().replace(stage.HOOK.encode(), b"") == files[
+        volume.SLIM
+    ]
+    assert all((root / p).read_bytes() == before for p, before in files.items())
+    for rel, old in files.items():
+        child = root / rel
+        child.write_bytes(old + b"\n")
+        with pytest.raises(ValueError, match="unrecognized deployed C3 baseline"):
+            stage.stage(root, tmp_path / "refused", deployed_c3_baseline=True)
+        assert not (tmp_path / "refused").exists()
+        child.write_bytes(old)
+    (root / stage.HELPERS[0]).symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError, match="palette helper already present"):
+        stage.check_deployed_baseline(root)
 
 
 def selected(source: bytes, predicates, namespace: dict) -> dict:
@@ -238,18 +325,15 @@ class ProviderBase:
 
 async def roundtrip(files: NS, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     cli_class = offline_cli(files.cli)
-    private_file = make_key(tmp_path)
     runtime_now = NS(value=100.0)
     original_palette_cli = lms.PaletteCLI
 
-    def timed_palette_cli(key, player, snapshot):
+    def timed_palette_cli(key, player, snapshot, **opts):
         return original_palette_cli(
-            key, player, snapshot, clock=lambda: runtime_now.value
+            key, player, snapshot, clock=lambda: runtime_now.value, **opts
         )
 
     monkeypatch.setattr(lms, "PaletteCLI", timed_palette_cli)
-    monkeypatch.setenv(lms.KEY_FILE_ENV, str(private_file))
-    monkeypatch.setenv(lms.TARGET_ENV, TARGET)
     monkeypatch.setitem(sys.modules, PACKAGE, ModuleType(PACKAGE))
     mapper_module = ModuleType(PACKAGE + ".c3_art_palette")
     monkeypatch.setitem(sys.modules, mapper_module.__name__, mapper_module)
@@ -352,6 +436,7 @@ async def roundtrip(files: NS, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     speaker.logger = logger
     speaker.mass = NS(
         closing=False,
+        storage_path=tmp_path,
         streams=NS(publish_ip="127.0.0.1", register_dynamic_route=lambda *_: None),
         players=NS(
             get_player=get_player,
@@ -384,7 +469,6 @@ async def roundtrip(files: NS, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
             "SlimServer": SlimServer,
             "cast": cast,
             "logging": logging,
-            "os": os,
             "is_port_in_use": is_port_in_use,
             "VERBOSE_LOG_LEVEL": 5,
             "CONF_PORT": "main",
@@ -400,10 +484,9 @@ async def roundtrip(files: NS, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     provider.logger = logger
     provider.mass = speaker.mass
     provider.config = NS(get_value={"main": 3483, "telnet": 9090, "json": 9000}.get)
-    with monkeypatch.context() as disabled_env:
-        disabled_env.delenv(lms.KEY_FILE_ENV)
-        await provider.handle_async_init()
-        assert provider.slimproto.cli.command_handler == provider._handle_c3_mixer
+    await provider.handle_async_init()  # No file, no hook even with Telnet enabled.
+    assert provider.slimproto.cli.command_handler == provider._handle_c3_mixer
+    private_file = make_pair(tmp_path)
     speaker.provider = provider
     await (
         provider.handle_async_init()
@@ -525,6 +608,20 @@ async def roundtrip(files: NS, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         denied(await reconnected(command(prior_token)))
         speaker.client.connected = False
         assert await read_palette(reconnected, newer_c, rs, rt) == CLEAR
+        runtime_now.value += 1
+        revoked_c = b"\x53" * 16
+        _, revoked_token = await negotiate(reconnected, revoked_c)
+        reads_before = list(read_model)
+        private_file.unlink()
+        denied(await reconnected(command(revoked_token)))
+        assert read_model == reads_before
+        make_pair(tmp_path)  # Restart required; restoring bytes cannot un-revoke.
+        runtime_now.value += 1
+        denied(await reconnected(command(make_hello(b"\x1d" * 16))))
+        assert (
+            urllib.parse.unquote(await reconnected(f"{TARGET} mixer volume ?"))
+            == f"{TARGET} mixer volume 27"
+        )
         assert not pending and len(calls) == 2
     finally:
         for writer in writers:
