@@ -312,7 +312,7 @@ def install(action: str, root: Path) -> int:
     return 0
 
 
-def installed_action(action: str) -> int:
+def installed_package_root() -> Path:
     ma = distribution("music_assistant")
     cli = distribution("aioslimproto")
     print(f"MA {ma.version}, aioslimproto {cli.version}")
@@ -321,6 +321,11 @@ def installed_action(action: str) -> int:
     root = ma.locate_file("")
     if not isinstance(root, Path) or cli.locate_file("") != root:
         raise ValueError("not a shared file-based package installation")
+    return root
+
+
+def installed_action(action: str) -> int:
+    root = installed_package_root()
     if action == "--check":
         return install(action, root)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
