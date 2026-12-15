@@ -6,7 +6,11 @@ Only the already paired, authorized direct C3 on the existing authenticated v2 f
 
 ## Why this has no artwork poller or new HTTP path
 
-The extension reads only the already-populated native MA alpha-preserving 512px built-in thumbnail cache (its exact hashed v2 JPEG cache key, optionally containing a PNG). The MA event loop reads the existing cache’s memory tier; a single worker can read an MA-owned, non-symlink regular cache file with a 2 MiB maximum. It does not open or fetch an artwork URL, produce a new thumbnail, alter native MA image handling, or re-quantize MMCQ colors. An MMCQ cache hit alone is not proof of available thumbnail bytes; the result stays clear until an authoritative native cover-ready event can provide them. The work queue keeps only the newest generation, checks direct player and matched track/cover after each await, and never sends an old result. Up to 16 role results are retained in a process-local content-hash cache; no files, titles, images, or track IDs are written by this cache. Any ongoing v2 visual lease refreshes only the last verified capped colors while genuinely active.
+The extension first reads the already-populated native MA alpha-preserving 512px built-in thumbnail cache (its exact hashed v2 JPEG cache key, optionally containing a PNG). MA's event loop reads the existing cache’s memory tier; a single worker can read an MA-owned, non-symlink regular cache file with a 2 MiB maximum. Ordinary cold native palette extraction makes the thumbnail, then emits a player update. A persisted native MMCQ result (e.g. after restart or thumbnail eviction) can emit the same player update without making any thumbnail. The native ready event alone is not proof of available bytes.
+
+Only after that native-ready event and a local byte miss, the opted-in worker may read the same already-authorized immutable HTTPS page on **i.scdn.co/image/<40 hex>** once for that current track/cover generation. It uses a fresh TLS-verifying aiohttp session with no cookies, credentials, referrer, proxy or environment/netrc inheritance. No redirect, encoded response body, or internal retry is allowed. At most 4 seconds and 2 MiB streamed compressed image bytes; decoding is confined to static JPEG/PNG/WebP ≤2048 per side and ≤4,194,304 pixels, then the native alpha-preserving 512 encoding convention is used in memory. Nothing is written into MA's cache or fetched from an arbitrary address. The only network recipient is the same Spotify cover origin, not a color service. The old native unbounded/unverified artwork fetch helper is not used by this extension.
+
+The work queue keeps only the newest generation, checks direct player and matched track/cover after each await, cancels stale CDN I/O, and never sends an old result. Up to 16 role results plus 16 recent miss outcomes keyed by private hashes are stored in memory; no background retries, persistent artwork storage or metadata is added. A missing file and unavailable/rejected origin leaves the palette clear for that generation. Any ongoing v2 visual lease refreshes only the last verified capped colors while genuinely active.
 
 ## Runtime and audit gate
 
@@ -20,5 +24,6 @@ Offline test:
 ```sh
 MA_FIXTURE=/path/to/exact-2.10.16-sources \
   python3.14 -m pytest -q patches/music-assistant/test_c3_palette_md3.py \
+    patches/music-assistant/test_c3_palette_md3_liveness.py \
     patches/music-assistant/test_c3_status_startup.py
 ```
