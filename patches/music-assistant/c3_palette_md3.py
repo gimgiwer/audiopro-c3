@@ -1,4 +1,4 @@
-"""Private, cache-only MD3 colors on the existing authenticated C3 palette feed."""
+"""Private, cache-first MD3 colors on the existing authenticated C3 palette feed."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import stat
 from collections import OrderedDict
 from dataclasses import dataclass
 from importlib import import_module
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +35,8 @@ else:
 SELECTOR = ".c3-palette-md3"
 OPT_IN = b"md3-vibrant-2025\n"
 CACHE_LIMIT = 16
+FETCH_TIMEOUT = 4
+FETCH_CHUNK = 32 * 1024
 ALGORITHM = b"c3-md3-vibrant-2025-dark-phone-c0-v1"
 THUMB_NAME = re.compile(r"[0-9a-f]{64}_512_v2\.jpg", re.ASCII)
 _READER_FLAGS = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -127,6 +130,7 @@ class Artwork:
     image: bytes
     name: str
     native_ready: bool
+    url: str
 
     @property
     def identity(self) -> tuple[bytes, bytes]:
@@ -158,7 +162,81 @@ def cached_cover(player: Any, players: Any, queues: Any, thumb: Any) -> Artwork 
     )
     if THUMB_NAME.fullmatch(name) is None:
         return None
-    return Artwork(current.generation, current.image, name, current.palette is not None)
+    return Artwork(
+        current.generation,
+        current.image,
+        name,
+        current.palette is not None,
+        media.image_url,
+    )
+
+
+async def _read_current_cdn(url: str, current: Callable[[], bool]) -> bytes | None:
+    """One bounded read of the already-authorized cover; never inherit MA auth."""
+    if (
+        art.SPOTIFY_COVER.fullmatch(url) is None
+        or not current()
+        or version("aiohttp") != "3.14.4"
+    ):
+        return None
+    from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
+
+    async with (
+        asyncio.timeout(FETCH_TIMEOUT),
+        ClientSession(
+            cookie_jar=DummyCookieJar(),
+            trust_env=False,
+            auto_decompress=False,
+            timeout=ClientTimeout(total=FETCH_TIMEOUT, connect=2, sock_read=2),
+            headers={
+                "Accept-Encoding": "identity",
+                "User-Agent": "Music Assistant C3 artwork",
+            },
+        ) as client,
+    ):
+        # MA 2.10.16 pins aiohttp 3.14.4. Disable even its internal idempotent
+        # retry; there is no second request if this one failed or disconnected.
+        client._retry_connection = False
+        async with client.get(url, allow_redirects=False, ssl=True) as response:
+            if (
+                response.status != 200
+                or response.headers.get("Content-Encoding", "identity").lower()
+                != "identity"
+                or response.content_length is not None
+                and not 0 < response.content_length <= vibrant.MAX_BYTES
+                or not current()
+            ):
+                return None
+            body = bytearray()
+            async for chunk in response.content.iter_chunked(FETCH_CHUNK):
+                if not current() or len(body) + len(chunk) > vibrant.MAX_BYTES:
+                    return None
+                body.extend(chunk)
+            return bytes(body) if body and current() else None
+
+
+def _as_native_thumb(data: bytes, has_alpha: Callable[[Any], bool]) -> bytes | None:
+    """Mirror MA's alpha-preserving 512 thumbnail convention after size gates."""
+    from PIL import Image
+
+    if not 0 < len(data) <= vibrant.MAX_BYTES:
+        return None
+    with Image.open(BytesIO(data), formats=vibrant.FORMATS) as image:
+        width, height = image.size
+        if (
+            not 0 < width <= vibrant.MAX_DIMENSION
+            or not 0 < height <= vibrant.MAX_DIMENSION
+            or width * height > vibrant.MAX_PIXELS
+            or getattr(image, "n_frames", 1) != 1
+        ):
+            return None
+        image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        with BytesIO() as output:
+            if has_alpha(image):
+                image.convert("RGBA").save(output, "PNG", optimize=False)
+            else:
+                image.convert("RGB").save(output, "JPEG", quality=95, optimize=False)
+            return output.getvalue() if output.tell() <= vibrant.MAX_BYTES else None
 
 
 def _backend_ready() -> bool:
@@ -190,9 +268,11 @@ class MaterialFeed(push.PalettePush):
         self._wanted: Work | None = None
         self._attempted: Work | None = None
         self._job: asyncio.Task | None = None
+        self._fetch: asyncio.Task[bytes | None] | None = None
         self._epoch = 0
         self._rgb: art.PALETTE | None = None
         self._results: OrderedDict[bytes, art.PALETTE | None] = OrderedDict()
+        self._warm: OrderedDict[tuple[bytes, bytes], art.PALETTE | None] = OrderedDict()
 
     def _cover(self, player: Any) -> Artwork | None:
         if not self._backend_ready or not self._playing(player):
@@ -230,6 +310,8 @@ class MaterialFeed(push.PalettePush):
             self._job = asyncio.create_task(self._work())
 
     def _invalidate(self) -> None:
+        if self._fetch is not None:
+            self._fetch.cancel()  # Network I/O is cancellable; native CPU work isn't.
         self._epoch += 1
         self._wanted = self._attempted = None
         self._rgb = None
@@ -269,6 +351,43 @@ class MaterialFeed(push.PalettePush):
             self._results.popitem(last=False)
         return colors
 
+    async def _warm_missing(self, work: Work) -> art.PALETTE | None:
+        # A cold native palette job already owns fetching; on its ready event,
+        # a true SQLite-only hit with no bytes may run this single fallback.
+        if not work.cover.native_ready or not self._still_current(work):
+            return None
+        key = work.cover.identity
+        if key in self._warm:
+            self._warm.move_to_end(key)
+            return self._warm[key]
+        self._warm[key] = None  # Reserve failure, cancellation and pending equally.
+        if len(self._warm) > CACHE_LIMIT:
+            self._warm.popitem(last=False)
+        request = asyncio.create_task(
+            _read_current_cdn(work.cover.url, lambda: self._still_current(work))
+        )
+        self._fetch = request
+        try:
+            data = await request
+        except asyncio.CancelledError:
+            parent = asyncio.current_task()
+            if parent is not None and parent.cancelling():
+                raise
+            return None
+        finally:
+            self._fetch = None
+        if data is None or not self._still_current(work):
+            return None
+        colors = await asyncio.to_thread(self._from_source, data)
+        if self._still_current(work):
+            self._warm[key] = colors
+            return colors
+        return None
+
+    def _from_source(self, data: bytes) -> art.PALETTE | None:
+        thumb = _as_native_thumb(data, self._thumb._has_alpha)
+        return self._roles(thumb) if thumb is not None else None
+
     async def _work(self) -> None:
         try:
             async with _slot():
@@ -285,13 +404,14 @@ class MaterialFeed(push.PalettePush):
                                 Path(mass.cache_path) / "thumbnails",
                                 work.cover.name,
                             )
-                        if (
-                            type(data) is not bytes
-                            or not 0 < len(data) <= vibrant.MAX_BYTES
-                            or not self._still_current(work)
-                        ):
+                        if not self._still_current(work):
                             continue
-                        colors = await asyncio.to_thread(self._roles, data)
+                        if data is None:
+                            colors = await self._warm_missing(work)
+                        elif type(data) is bytes and 0 < len(data) <= vibrant.MAX_BYTES:
+                            colors = await asyncio.to_thread(self._roles, data)
+                        else:
+                            continue
                     except Exception:  # noqa: BLE001 - optional pure transform only
                         colors = None  # No private file, cache key, or cover in logs.
                     if self._still_current(work):
