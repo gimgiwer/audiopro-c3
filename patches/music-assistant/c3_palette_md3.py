@@ -10,6 +10,7 @@ import stat
 from collections import OrderedDict
 from dataclasses import dataclass
 from importlib import import_module
+from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -407,6 +408,11 @@ class MaterialFeed(push.PalettePush):
                         if not self._still_current(work):
                             continue
                         if data is None:
+                            if not work.cover.native_ready:
+                                # Native readiness can arrive during the disk
+                                # await. Do not mark the newer ready work as
+                                # attempted without warming that generation.
+                                continue
                             colors = await self._warm_missing(work)
                         elif type(data) is bytes and 0 < len(data) <= vibrant.MAX_BYTES:
                             colors = await asyncio.to_thread(self._roles, data)
@@ -462,4 +468,8 @@ def configure(
         thumb=thumb,
     )
     configured.attach()
+    if md3_ready:
+        provider.logger.info(
+            "Optional C3 Material Vibrant 2025 dark/phone palette enabled"
+        )
     return configured
