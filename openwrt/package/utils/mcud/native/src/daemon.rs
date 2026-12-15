@@ -140,7 +140,7 @@ impl Daemon {
         let ma = MaClient::new(cfg.ma_host.clone(), cfg.ma_port, cfg.ma_owns)
             .with_event_status(cfg.ma_event_status);
         #[cfg(feature = "album-palette")]
-        let (ma, palette_socket) = configure_palette(ma, cfg.ma_owns, now);
+        let (ma, palette_socket) = configure_palette(ma, &cfg, now);
         let mixer = init_mixer(volume)
             .inspect_err(|err| eprintln!("mcud: ALSA not ready; keeping mute: {err}"))
             .ok();
@@ -224,6 +224,11 @@ impl Daemon {
             eprintln!("mcud: source lease revoked: {err}");
         }
         update_source_mirror(source);
+        #[cfg(feature = "album-palette")]
+        if source != Some(Source::Wifi) || self.source_lease.is_none() {
+            self.ma.revoke_palette();
+            self.emit_palette();
+        }
     }
 
     fn clear_source(&mut self) {
@@ -1345,22 +1350,25 @@ fn update_source_mirror(source: Option<Source>) {
 #[cfg(feature = "album-palette")]
 fn configure_palette(
     mut ma: MaClient,
-    owns: bool,
+    cfg: &Config,
     now: Instant,
 ) -> (MaClient, Option<std::os::unix::net::UnixDatagram>) {
-    use crate::palette::{Client, Key};
+    use crate::palette::{Client, Key, PushClient};
     use std::os::unix::net::UnixDatagram;
 
-    // Compile feature alone does not activate this. An absent key leaves
-    // standard LMS polling completely unchanged.
+    // A configured push client never falls back to legacy palette requests.
     let socket = (|| {
-        if !owns {
+        if !cfg.ma_owns || (cfg.ma_palette_push && !cfg.ma_event_status) {
             return None;
         }
         let key = Key::load(Path::new("/etc/mcud-palette.key")).ok()?;
         let socket = UnixDatagram::unbound().ok()?;
         socket.set_nonblocking(true).ok()?;
-        ma.set_palette(Client::new(key, now));
+        if cfg.ma_palette_push {
+            ma.set_palette_push(PushClient::new(key));
+        } else {
+            ma.set_palette(Client::new(key, now));
+        }
         Some(socket)
     })();
     (ma, socket)

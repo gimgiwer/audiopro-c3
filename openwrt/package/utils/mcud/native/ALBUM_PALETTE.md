@@ -22,8 +22,7 @@ not cryptographic authentication.
   characters of the approved canonical player address, one ASCII space,
   sixty-four lowercase hex characters encoding the deployment PSK, and
   one LF. Provision separately via a trusted administrative channel.
-  The MA companion file format is different (raw 32-byte PSK, with
-  the player configured separately). Never put the key in argv, logs,
+  The currently supported MA companion file uses the same private record format. Never put the key in argv, logs,
   repository data, or firmware images. Revoking or replacing the key
   invalidates the client's loaded generation; restart under ordinary
   policy to use a deliberately reprovisioned file.
@@ -55,3 +54,9 @@ CLI parser and signed palette helper on isolated loopback. Missing,
 insecure and removed key, unknown/AUX source, MAC tampering, expiry
 clear and shared UDP tuple were verified without changing the C3 or
 sphere, adding credentials, or enabling any real service.
+
+## Optional event-driven palette
+
+For the event-status profile, opt in with `mcud.main.ma_palette_push=1` after the paired Music Assistant `c3pal2` helper is staged and verified. A test launcher can pass `MCUD_MA_PALETTE_PUSH=1`. This client requires the existing event-status opt-in and its accepted initial snapshot. It uses the same TCP connection and private pairing key, confirms the exact discovered player and Wi-Fi source, performs one signed hello/proof on that connection, and then sends no palette requests. If option is enabled without an available event feed or v2-capable server, lighting stays on its base colors; there is no fallback to `c3pal1`. Existing deployments keep the old protocol unless deliberately opting into v2.
+
+The push stream binds every snapshot to both connection nonces and strictly ordered sequence numbers. Active snapshots carry only the three LED colors. An unchanged, authenticated cached lease can refresh only that currently active, unexpired palette; it cannot start or revive one. The receiver expires it locally after six seconds. The server sends cached renewal at two-second cadence only while active, with no request or image fetch from the client. A same-color relay refresh extends the unchanged sphere's own lease without resetting the visual blend. Source loss, pause, disconnect and revocation clear the local state; after a source return a new full server palette is required. The existing LED-only DBAT/DBPL relay and motor gates are not modified.

@@ -3,6 +3,9 @@ const MS: u64 = 1_000_000;
 const MIN_INTERVAL: u64 = 1_000 * MS;
 const RECENT_AUDIO: u64 = 500 * MS;
 const MAX_PENDING: u64 = 250 * MS;
+// A single clear may arrive just after the previous send. Leave a fresh
+// audio scheduling window after the quota, without extending active data.
+const CLEAR_PENDING: u64 = MIN_INTERVAL + RECENT_AUDIO;
 pub(crate) type Frame = [u8; LEN];
 
 #[derive(Default)]
@@ -21,6 +24,11 @@ impl Palette {
         }
     }
 
+    #[cfg(not(test))]
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(crate) fn audio_forwarded(&mut self, now: u64) {
         self.last_audio = Some(now);
     }
@@ -35,7 +43,7 @@ impl Palette {
             return;
         };
         let age_limit = if frame[6] == 1 {
-            MIN_INTERVAL
+            CLEAR_PENDING
         } else {
             MAX_PENDING
         };
@@ -116,6 +124,50 @@ mod tests {
         p.audio_forwarded(2 * MIN_INTERVAL);
         p.forward(2 * MIN_INTERVAL, |_| {
             panic!("revoke cleared old pending data")
+        });
+    }
+    #[test]
+    fn one_clear_survives_the_first_audio_callback_just_past_the_send_quota() {
+        let mut p = Palette::default();
+        p.audio_forwarded(0);
+        p.accept(ACTIVE, 0);
+        p.forward(0, |_| true);
+        p.accept(CLEAR, 1);
+        let next_audio = MIN_INTERVAL + 20 * MS;
+        p.audio_forwarded(next_audio);
+        let mut sent = false;
+        p.forward(next_audio, |frame| {
+            assert_eq!(frame[6..], CLEAR[6..]);
+            sent = true;
+            true
+        });
+        assert!(sent);
+        p.accept(CLEAR, next_audio + 1);
+        let late = next_audio + CLEAR_PENDING + 2;
+        p.audio_forwarded(late);
+        p.forward(late, |_| panic!("old clear must still expire"));
+    }
+    #[test]
+    fn newer_active_replaces_waiting_clear_and_lease_loss_drops_the_clear() {
+        let mut p = Palette::default();
+        p.audio_forwarded(0);
+        p.accept(ACTIVE, 0);
+        p.forward(0, |_| true);
+        p.accept(CLEAR, 1);
+        p.audio_forwarded(MIN_INTERVAL);
+        p.accept(ACTIVE, MIN_INTERVAL);
+        let mut sent = false;
+        p.forward(MIN_INTERVAL, |f| {
+            assert_eq!(f[6..], ACTIVE[6..]);
+            sent = true;
+            true
+        });
+        assert!(sent);
+        p.accept(CLEAR, MIN_INTERVAL + 1);
+        p.revoke();
+        p.audio_forwarded(2 * MIN_INTERVAL);
+        p.forward(2 * MIN_INTERVAL, |_| {
+            panic!("no clear from revoked generation")
         });
     }
 }
