@@ -45,6 +45,7 @@ def test_exact_stage_only_changes_algorithm_factory(ready, ma_fixture, tmp_path)
         stage.PROVIDER,
         stage.MD3,
         stage.EXTRACTOR,
+        stage.VENDOR,
     }
     assert (out / stage.PROVIDER).read_bytes().replace(
         stage.NEW.encode(), stage.OLD.encode()

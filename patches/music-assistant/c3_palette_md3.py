@@ -10,7 +10,6 @@ import stat
 from collections import OrderedDict
 from dataclasses import dataclass
 from importlib import import_module
-from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -164,16 +163,13 @@ def cached_cover(player: Any, players: Any, queues: Any, thumb: Any) -> Artwork 
 
 def _backend_ready() -> bool:
     try:
-        if version("Pillow") != "13.0.0":
-            return False
-        result = vibrant.roles_for_seed(0xFF9A1759)
-        return (result.surface, result.primary, result.tertiary) == (
-            (33, 2, 25),
-            (255, 136, 181),
-            (162, 162, 255),
-        )
+        return _vendor().prove_vibrant(vibrant)
     except Exception:  # noqa: BLE001 - optional backend never blocks audio startup
         return False
+
+
+def _vendor() -> Any:
+    return import_module((f"{__package__}." if __package__ else "") + "c3_md3_vendor")
 
 
 class MaterialFeed(push.PalettePush):
@@ -319,7 +315,10 @@ def configure(
             # Completely unchanged MMCQ route with no opt-in.
             return push.configure(status, route_factory)
         thumb = import_module("music_assistant.helpers.images")
-        md3_ready = _backend_ready()
+        vendor = _vendor()
+        md3_ready = vendor.activate(
+            Path(provider.mass.storage_path) / vendor.DIR, _backend_ready
+        )
     except (ImportError, OSError, ValueError):
         thumb = None
         md3_ready = (

@@ -11,6 +11,7 @@ import c3_volume as volume
 
 PROVIDER = palette_v2.PROVIDER
 MD3 = PROVIDER.with_name("c3_palette_md3.py")
+VENDOR = PROVIDER.with_name("c3_md3_vendor.py")
 EXTRACTOR = PROVIDER.with_name("c3_material_vibrant.py")
 EXTRACTOR_SHA = "4c2438223520db9309c5b9fef24bf2ed444a9f0b4faa6b7d8352c66f247ba692"
 IMAGE_MODEL = Path("music_assistant/helpers/images.py")
@@ -35,7 +36,7 @@ def stage(fixture: Path, destination: Path) -> dict[Path, str]:
         if rel == PROVIDER:
             blobs[rel] = volume.replace(data.decode(), OLD, NEW).encode()
     here = Path(__file__).parent
-    for helper in (MD3, EXTRACTOR):
+    for helper in (MD3, EXTRACTOR, VENDOR):
         data = volume.read_regular(here / helper.name)
         if helper == EXTRACTOR and volume.digest(data) != EXTRACTOR_SHA:
             raise ValueError(
@@ -46,7 +47,7 @@ def stage(fixture: Path, destination: Path) -> dict[Path, str]:
         compile(data, str(rel), "exec")
     if any(
         (fixture / rel).exists() or (fixture / rel).is_symlink()
-        for rel in (MD3, EXTRACTOR)
+        for rel in (MD3, EXTRACTOR, VENDOR)
     ):
         raise ValueError(
             "Expected unmodified palette-v2 fixture, not an earlier MD3 stage"
