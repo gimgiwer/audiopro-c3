@@ -25,6 +25,8 @@ const BATTERY_FILE: &str = "/tmp/battery_status";
 const SOURCE_FILE: &str = "/tmp/audio_source";
 const META_FILE: &str = "/tmp/audiopro_meta.json";
 const STATUS_QUERY: &str = "status - 1 tags:alKd";
+// Two LMS poll intervals. This selects the wire verb only, never success.
+const RECENT_PRESET_TOGGLE: Duration = Duration::from_secs(2);
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -85,6 +87,7 @@ struct Daemon {
     wrote_meta: bool,
     last_meta: Option<String>,
     ma_volume_target: Option<(i32, Instant)>,
+    ma_preset_emitted: Option<Instant>,
     mixer_target: i32,
     volume: i32,
     volume_persist: Option<Instant>,
@@ -165,6 +168,7 @@ impl Daemon {
             wrote_meta: false,
             last_meta: None,
             ma_volume_target: None,
+            ma_preset_emitted: None,
             mixer_target: volume,
             volume,
             volume_persist: None,
@@ -217,6 +221,7 @@ impl Daemon {
     }
 
     fn clear_source(&mut self) {
+        self.ma_preset_emitted = None;
         self.panel.forget_confirmed_source();
         self.publish_source(None);
     }
@@ -527,6 +532,7 @@ impl Daemon {
     }
 
     fn ma_lost(&mut self, now: Instant) {
+        self.ma_preset_emitted = None;
         if self.wrote_meta {
             let _ = persist(META_FILE, b"{\"active\":false}\n");
             self.wrote_meta = false;
@@ -603,7 +609,25 @@ impl Daemon {
         self.spawn("/usr/bin/audiopro_preset_handler.sh", &[&n.to_string()]);
     }
 
-    fn panel_preset(&mut self, n: u8) {
+    fn panel_transport(&mut self, op: Transport, now: Instant) {
+        if op == Transport::Toggle
+            && self.panel.confirmed_source() == Some(Source::Wifi)
+            && self.ma_preset_emitted.is_some_and(|emitted| {
+                now.saturating_duration_since(emitted) < RECENT_PRESET_TOGGLE
+            })
+        {
+            // MA may already be playing the requested preset while our last poll
+            // still says stop. Let MA interpret this physical toggle itself.
+            // No second command or power-on if sending the toggle fails.
+            if self.ma_send(op.ma_button()) {
+                self.ma_send(STATUS_QUERY);
+            }
+            return;
+        }
+        self.transport(op, true);
+    }
+
+    fn panel_preset(&mut self, n: u8, now: Instant) {
         match panel_preset_route(
             n,
             self.cfg.ma_panel_presets,
@@ -613,8 +637,8 @@ impl Daemon {
             PanelPresetRoute::MusicAssistant(command) => {
                 // No local/MQTT fallback, no wake/volume change, no queued retry.
                 // KEY+RDY still only acknowledges receipt of a physical key.
-                if self.ma.connected() && self.ma.player_id().is_some() {
-                    self.ma_send(command);
+                if self.ma.connected() && self.ma.player_id().is_some() && self.ma_send(command) {
+                    self.ma_preset_emitted = Some(now);
                 }
             }
             PanelPresetRoute::Legacy => self.preset(n, true),
@@ -642,6 +666,7 @@ impl Daemon {
         self.panel.frame(frame, ms, env, &mut actions);
         let confirmed = self.panel.confirmed_source();
         if old_confirmed != confirmed {
+            self.ma_preset_emitted = None;
             self.publish_source(confirmed);
         }
         for &action in &actions {
@@ -663,10 +688,8 @@ impl Daemon {
                 }
                 Action::AdjustVolume(steps) => self.adjust_volume(steps, now),
                 Action::Button(button) => self.button(&button.name(), button.publish_mqtt()),
-                Action::Transport(op) => {
-                    self.transport(op, true);
-                }
-                Action::Preset(n) => self.panel_preset(n),
+                Action::Transport(op) => self.panel_transport(op, now),
+                Action::Preset(n) => self.panel_preset(n, now),
                 Action::Charge(state) => {
                     self.sensor("charging", if state { "true" } else { "false" });
                     self.effects.push(Event::Battery);

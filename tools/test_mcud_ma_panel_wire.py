@@ -74,13 +74,16 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
 
                         def press(
                             frame: bytes,
-                            uart_reply: bytes,
+                            uart_reply: bytes | None,
                             commands: list[bytes],
                             legacy: list[str],
                             test: str,
                         ) -> None:
                             os.write(master, frame)
-                            wait_for(master, uart_reply, 0.19)
+                            if uart_reply:
+                                wait_for(master, uart_reply, 0.19)
+                            else:
+                                collect(master, 0.19)
                             lines = collect(peer.fileno(), 0.18).splitlines()
                             actual = [
                                 line
@@ -122,6 +125,8 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                             PLAYER + b" status - 1 tags:alKd power%3A0 mode%3Astop "
                             b"mixer%20volume%3A25\n"
                         )
+                        cold = [PLAYER + b" power 1", PLAYER + b" button play"]
+                        toggle = [PLAYER + b" button play_pause"]
                         if enabled and owns_ma:
                             press(
                                 b"MCU+KEY+002\n",
@@ -132,11 +137,68 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                             )
                             os.write(master, b"MCU+PLM+000\n")
                             press(
+                                b"MCU+PLY+PUS\n", None, cold, [], "cold_before_preset"
+                            )
+                            press(
                                 b"MCU+KEY+002\n",
                                 b"AXX+KEY+RDY\n",
                                 [PLAYER + b" button c3_preset_2"],
                                 [],
                                 "native",
+                            )
+                            # Keep the last LMS mode stop/power 0 even after
+                            # the successful socket write. Only the gesture is
+                            # sent; the firmware cannot claim a preset played.
+                            press(
+                                b"MCU+PLY+PUS\n",
+                                None,
+                                toggle,
+                                [],
+                                "recent_preset_toggle",
+                            )
+                            press(
+                                b"MCU+PLY+PUS\n",
+                                None,
+                                toggle,
+                                [],
+                                "recent_second_toggle",
+                            )
+                            time.sleep(2.05)
+                            press(
+                                b"MCU+PLY+PUS\n",
+                                None,
+                                cold,
+                                [],
+                                "expired_preset_toggle",
+                            )
+
+                            press(
+                                b"MCU+KEY+002\n",
+                                b"AXX+KEY+RDY\n",
+                                [PLAYER + b" button c3_preset_2"],
+                                [],
+                                "preset_before_source_change",
+                            )
+                            os.write(
+                                master,
+                                b"MCU+M2S+012\nMCU+PLM+006\nMCU+M2S+011\nMCU+PLM+000\n",
+                            )
+                            press(
+                                b"MCU+PLY+PUS\n", None, cold, [], "source_change_cold"
+                            )
+
+                            peer.sendall(
+                                PLAYER
+                                + b" status - 1 tags:alKd power%3A1 mode%3Apause "
+                                b"mixer%20volume%3A25\n"
+                            )
+                            time.sleep(0.06)
+                            press(
+                                b"MCU+PLY+PUS\n",
+                                None,
+                                toggle,
+                                [],
+                                "ordinary_paused_toggle",
                             )
                             press(
                                 b"MCU+KEY+001\n",
@@ -163,9 +225,11 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                                 ["2"],
                                 "bluetooth",
                             )
+                            press(b"MCU+PLY+PUS\n", None, [], [], "bluetooth_play")
                             os.write(master, b"MCU+M2S+013\nMCU+PLM+005\n")
                             time.sleep(0.10)
                             press(b"MCU+KEY+002\n", b"AXX+KEY+RDY\n", [], ["2"], "aux")
+                            press(b"MCU+PLY+PUS\n", None, [], [], "aux_play")
                         else:
                             press(
                                 b"MCU+KEY+002\n",
@@ -174,6 +238,9 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                                 ["2"],
                                 "not_owned" if enabled else "default",
                             )
+                            if owns_ma:
+                                press(b"MCU+PLY+PUS\n", None, cold, [], "default_cold")
+
                 finally:
                     daemon.terminate()
                     assert daemon.wait(timeout=2) == 0
