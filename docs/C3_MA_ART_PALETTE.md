@@ -1,6 +1,6 @@
 # Album-art colors without another audio path
 
-This is an offline server-side adapter for MA 2.10.16, not an installed service.
+This is the server-side palette mapper for MA 2.10.16, not an installed service.
 It never reads files from a speaker, fetches artwork, registers a player,
 samples audio, changes a clock, or sends a packet.
 
@@ -41,9 +41,9 @@ samples audio, changes a clock, or sends a packet.
 
 ## Output contract
 
-`tools/c3_art_palette.py` is a pure adapter for an in-process read-only MA hook
-such as a selected-player state subscription. There is no hook registration,
-network sender, token, server setting, or default enable in this change.
+`tools/c3_art_palette.py` is a pure adapter for an in-process read-only MA hook.
+It registers nothing itself: see [optional authenticated LMS palette replies](C3_MA_PALETTE_LMS.md)
+for the separate offline server candidate.
 External MA consumers can observe public palette fields, but a public
 player update alone does not carry the full Spotify track-ownership guard;
 do not silently swap this adapter for an uncorrelated WebSocket relay.
