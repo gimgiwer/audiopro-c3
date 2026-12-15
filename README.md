@@ -4,10 +4,9 @@ Open replacement firmware for the **Audio Pro Addon C3** wireless speaker
 (Linkplay A28 V01 module, MediaTek **MT7628AN**, 64 MB DDR2, 16 MB SPI NOR),
 built on **OpenWrt 23.05.5** with **Linux 5.15.167**.
 
-The stock firmware is a vendor Linux 3.10 build with a closed MediaTek audio
-stack. This replaces all of it: a mainline-style ASoC I2S driver, a working GDMA
-path, an open MCU daemon for the front panel, and Spotify Connect / AirPlay that
-you can actually rebuild yourself.
+The stock firmware runs vendor Linux 3.10 on the Linkplay module. This project replaces that Linux host stack with OpenWrt, an ASoC I²S driver, GDMA, an open front-panel daemon and separate network renderers. The STM8 keeps its factory firmware.
+
+The [stock reverse-engineering index](docs/C3_STOCK_RE.md) maps host findings to their sources, distinguishes bench results from cabinet behavior, and gives read-only reproduction commands.
 
 ```sh
 git clone https://github.com/gimgiwer/audiopro-c3

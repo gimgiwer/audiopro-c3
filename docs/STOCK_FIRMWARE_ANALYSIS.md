@@ -2,11 +2,11 @@
 
 Static analysis of the Audio Pro Addon C3's factory firmware and historical
 runtime observations. Linkplay userspace supports multiple OEM designs:
-a handler in a shared binary is not proof of the C3 board wiring.
+a handler in a shared binary is not proof of the C3 board wiring. See the [evidence index and reproduction commands](C3_STOCK_RE.md). The STM8 firmware is outside this analysis.
 
 ## Baselines
 
-- The [public 2021 release asset](https://github.com/gimgiwer/audiopro-c3/releases/tag/v4.2.337151-root)
+- The [public 2021 release asset](https://github.com/gimgiwer/audiopro-c3/releases/download/v4.2.337151-root/a28audiopro_20211130_stock_unmodified_uImage.bin)
   named `a28audiopro_20211130_stock_unmodified_uImage.bin` (4.2.337151) has SHA-256
   `11cd1ba64d0dacd77c73056f54aefcf1de1c421f2bfc0a279546a0b99936a337`.
   Its SquashFS starts at byte 1798914 (0x1b7302). Use this asset, not the separately
@@ -70,8 +70,7 @@ observations verifies a physical recovery procedure or authorizes flashing.
     raw `AXX+PLY+PUS\n` that `GNOTIFY=PLM_PAUSE` sends through the passthrough id 35.
     That misleading notify name is where this file's old "PLM is play/pause" claim
     came from; it was wrong.
-  - `AXX+INP+*` occurs zero times anywhere in the stock rootfs, so the MCU never
-    understood it. The real selector is `PLM`, below.
+  - The inspected stock Linux host uses `PLM` for source selection. No `AXX+INP+*` command was found in that rootfs; its absence says nothing about unpublished STM8 handlers.
 
 ### 2.1 Input switching (`PLM` = play **source** mode)
 
@@ -156,7 +155,7 @@ does not establish a capture path. Proving one requires board-level tracing or
 a known input signal observed at the Linkplay RX pin / captured as PCM. Until
 then, no AUX/Bluetooth audio is promised to the light analyzer.
 
-[The C3 manual's Restreaming section](https://manuals.plus/m/23ec9f532d224997ac921f7ae8d77c6c1b60c0d028afdb3bdeca4a3ee14be294.pdf#page=9) documents sending a connected input to grouped speakers over Wi-Fi. The 2021 controller has separate capture and capture-to-playback threads with ALSA read and write calls, and distinguishes grouped from standalone line-in. That is evidence for stock line-in capture, not a record of what reached the input of this board's Linkplay module.
+[The C3 manual's Restreaming section](https://fccid.io/2AGNC-C3/User-Manual/User-manual-3681642.pdf#page=9) documents sending a connected input to grouped speakers over Wi-Fi. The 2021 controller has separate capture and capture-to-playback threads with ALSA read and write calls, and distinguishes grouped from standalone line-in. That establishes a stock software capture path. It does not show which signal reached the input of the Linkplay module in this cabinet.
 
 [The A28 module spec, §§2.1 and 2.3](https://device.report/m/453cbe8d599cbc9c2352602cb3dd224beeb6a15d2ca2c1ce458d512f574ec9f3) documents separate I²S input and output pins and several ways to route AUX and Bluetooth through an external codec. It does not show which nets this speaker uses. The exact AUX and Bluetooth routes, the availability of Bluetooth restreaming, and the behavior of each local input with the Linkplay module asleep remain unverified.
 
@@ -168,7 +167,7 @@ The Rust RPC carries station, AP and failure states but has no independent Inter
 
 ### 2.4 Standby, wake and battery reports
 
-The 2021 parser distinguishes MCU standby (`POW+SAV`), wake (`POW+RES`) and power-off. Its battery handling separates charge-on, charge-off, the low-battery event and the numeric percentage report. These messages do not establish when the board stops its amp, disables radios or cuts power.
+The 2021 parser distinguishes MCU standby (`POW+SAV`), wake (`POW+RES`) and power-off. Its battery handling separates charge-on, charge-off, the low-battery event and the numeric percentage report. The low event is not a measured percentage or cutoff. The [evidence index](C3_STOCK_RE.md#evidence-matrix) separates the 2021 generic prompt request from its EDIFIER-specific sound path.
 
 The Rust panel parser handles power-off, charge changes, low-battery alerts and percent reports. Standby and wake still need a separate comparison against the stock event sequence; the custom idle and wake policy is not proof of stock parity.
 
