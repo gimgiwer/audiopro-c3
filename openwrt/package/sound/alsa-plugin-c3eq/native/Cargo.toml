@@ -1,0 +1,23 @@
+[package]
+name = "alsa-plugin-c3eq"
+version = "1.0.0"
+edition = "2024"
+license-file = "../../../../../LICENSE"
+publish = false
+
+[lib]
+name = "asound_module_pcm_c3eq"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = { version = "=0.2.191", default-features = false }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
