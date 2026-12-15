@@ -241,8 +241,50 @@ fn wait_ms(pending: i32) -> i32 {
     if pending < 0 { 500 } else { pending }
 }
 
+#[cfg(feature = "album-palette")]
+fn palette_provisioned() -> bool {
+    let mut info = MaybeUninit::uninit();
+    // SAFETY: fixed pathname, fstatat initializes info only on success.
+    if unsafe {
+        libc::fstatat(
+            libc::AT_FDCWD,
+            c"/etc/mcud-palette.key".as_ptr(),
+            info.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return false;
+    }
+    // SAFETY: fstatat above succeeded; the relay never reads the key.
+    let info = unsafe { info.assume_init() };
+    info.st_uid == 0
+        && info.st_mode & libc::S_IFMT == libc::S_IFREG
+        && info.st_mode & 0o777 == 0o600
+        && info.st_size == 78
+}
+
+#[cfg(feature = "album-palette")]
+const INGRESS_LEN: usize = crate::palette::LEN;
+#[cfg(not(feature = "album-palette"))]
+const INGRESS_LEN: usize = LEN;
+
+fn send(udp: &Fd, frame: &[u8]) -> bool {
+    // SAFETY: the live UDP peer is fixed; a full queue drops instead of waiting.
+    (unsafe {
+        libc::send(
+            udp.0,
+            frame.as_ptr().cast::<c_void>(),
+            frame.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        )
+    }) == frame.len() as isize
+}
+
 fn run(input: &Ingress, udp: &Fd) -> Option<()> {
     let mut relay = Relay::default();
+    #[cfg(feature = "album-palette")]
+    let mut palette = crate::palette::Palette::default();
     let mut fd = libc::pollfd {
         fd: input.socket.0,
         events: libc::POLLIN,
@@ -267,13 +309,13 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
         if fd.revents & libc::POLLIN != 0 {
             let now = monotonic_ns()?;
             for _ in 0..MAX_DRAIN {
-                let mut packet = [0_u8; LEN];
+                let mut packet = [0_u8; INGRESS_LEN];
                 // SAFETY: MSG_TRUNC returns the datagram size, even if it exceeds packet.
                 let got = unsafe {
                     libc::recv(
                         fd.fd,
                         packet.as_mut_ptr().cast(),
-                        LEN,
+                        INGRESS_LEN,
                         libc::MSG_DONTWAIT | libc::MSG_TRUNC,
                     )
                 };
@@ -281,24 +323,32 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
                     break;
                 }
                 if got == LEN as isize {
-                    relay.accept(&packet, now);
+                    relay.accept(&packet[..LEN], now);
+                }
+                #[cfg(feature = "album-palette")]
+                if got == crate::palette::LEN as isize {
+                    palette.accept(packet, now);
                 }
             }
         }
-        relay.forward(monotonic_ns()?, |frame| {
+        let now = monotonic_ns()?;
+        relay.forward(now, |frame| {
             // Gate each eligible vector (<=50/s), never read from the PCM callback.
             if !wifi_source() {
+                #[cfg(feature = "album-palette")]
+                palette.revoke();
                 return false;
             }
-            // SAFETY: only current 12-byte features are sent. Full buffers drop instead of waiting.
-            (unsafe {
-                libc::send(
-                    udp.0,
-                    frame.as_ptr().cast::<c_void>(),
-                    LEN,
-                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-                )
-            }) == LEN as isize
+            let sent = send(udp, frame);
+            #[cfg(feature = "album-palette")]
+            if sent {
+                palette.audio_forwarded(now);
+            }
+            sent
+        });
+        #[cfg(feature = "album-palette")]
+        palette.forward(now, |frame| {
+            palette_provisioned() && wifi_source() && send(udp, frame)
         });
     }
     Some(())
