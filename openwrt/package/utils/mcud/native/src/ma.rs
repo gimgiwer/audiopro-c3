@@ -9,7 +9,36 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "album-palette")]
 use crate::palette;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const LEGACY_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
+const DISCOVERY_TRIES: u8 = 3;
+const SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(5);
+const STATUS_QUERY: &str = "status - 1 tags:alKd";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Subscription {
+    Discover {
+        tries: u8,
+        at: Instant,
+    },
+    Subscribe,
+    Ack {
+        until: Instant,
+    },
+    Initial {
+        until: Instant,
+    },
+    Live {
+        seq: u32,
+        resync_until: Option<Instant>,
+    },
+}
+
+impl Subscription {
+    fn new(now: Instant) -> Self {
+        Self::Discover { tries: 0, at: now }
+    }
+}
 const RETRY_MIN: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,6 +54,7 @@ pub enum MaMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MaStatus {
+    pub snapshot: bool,
     pub mode: Option<MaMode>,
     pub power: Option<bool>,
     pub volume: Option<u8>,
@@ -44,6 +74,7 @@ pub struct MaClient {
     next_retry: Instant,
     retry: Duration,
     next_poll: Instant,
+    subscription: Option<Subscription>,
     resolving: Option<Receiver<io::Result<SocketAddrV4>>>,
     player: Option<String>,
     power: Option<bool>,
@@ -71,6 +102,7 @@ impl MaClient {
             next_retry: now,
             retry: RETRY_MIN,
             next_poll: now,
+            subscription: None,
             resolving: None,
             player: None,
             power: None,
@@ -82,6 +114,11 @@ impl MaClient {
             #[cfg(feature = "album-palette")]
             palette_tail: None,
         }
+    }
+
+    pub fn with_event_status(mut self, enabled: bool) -> Self {
+        self.subscription = enabled.then(|| Subscription::new(Instant::now()));
+        self
     }
 
     pub fn fd(&self) -> Option<RawFd> {
@@ -164,8 +201,45 @@ impl MaClient {
         self.stream.is_some() && !self.connecting
     }
 
+    pub fn status_feed(&self) -> &'static str {
+        match self.subscription {
+            None => "legacy",
+            Some(Subscription::Live { .. }) if self.connected() => "events",
+            _ => "waiting",
+        }
+    }
+
     pub fn player_id(&self) -> Option<&str> {
-        self.player.as_deref()
+        match self.subscription {
+            None | Some(Subscription::Live { .. }) => self.player.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn legacy_readback(&mut self, volume: bool) -> io::Result<()> {
+        if self.subscription.is_some() {
+            return Ok(());
+        }
+        self.send(STATUS_QUERY)?;
+        if volume && self.power != Some(true) {
+            self.send("mixer volume ?")?;
+        }
+        Ok(())
+    }
+
+    pub fn resync(&mut self, now: Instant) -> io::Result<()> {
+        if let Some(Subscription::Live {
+            seq,
+            resync_until: None,
+        }) = self.subscription
+        {
+            self.send_at("c3status1 ?", now)?;
+            self.subscription = Some(Subscription::Live {
+                seq,
+                resync_until: Some(now + SUBSCRIPTION_TIMEOUT),
+            });
+        }
+        Ok(())
     }
 
     pub fn send(&mut self, command: &str) -> io::Result<()> {
@@ -173,14 +247,8 @@ impl MaClient {
     }
 
     fn send_at(&mut self, command: &str, now: Instant) -> io::Result<()> {
-        let player = self
-            .player_id()
-            .ok_or(io::Error::from(io::ErrorKind::NotConnected))?;
-        let size = player.len() + command.len() + 2;
-        if size > 255 || command.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let line = format!("{player} {command}\n");
+        let player = self.player_id().ok_or(io::ErrorKind::NotConnected)?;
+        let line = command_line(player, command)?;
         self.write(line.as_bytes(), now)
     }
 
@@ -240,16 +308,62 @@ impl MaClient {
             }
             self.resolving = Some(receive);
         }
-        if self.connected() && now >= self.next_poll {
-            self.next_poll = now + POLL_INTERVAL;
+        if !self.connected() {
+            return Ok(());
+        }
+        if let Some(subscription) = self.subscription {
+            return self.tick_subscription(subscription, now);
+        }
+        if now >= self.next_poll {
+            self.next_poll = now + LEGACY_POLL_INTERVAL;
             if self.player.is_none() {
                 self.write(b"players 0 100\n", now)?;
             } else {
-                self.send_at("status - 1 tags:alKd", now)?;
+                self.send_at(STATUS_QUERY, now)?;
                 if self.owns_volume && self.power != Some(true) {
                     self.send_at("mixer volume ?", now)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn tick_subscription(&mut self, subscription: Subscription, now: Instant) -> io::Result<()> {
+        let timed_out = match subscription {
+            Subscription::Discover { tries, at } if now >= at => {
+                if tries == DISCOVERY_TRIES {
+                    true
+                } else {
+                    self.write(b"players 0 100\n", now)?;
+                    self.subscription = Some(Subscription::Discover {
+                        tries: tries + 1,
+                        at: now + DISCOVERY_INTERVAL,
+                    });
+                    false
+                }
+            }
+            Subscription::Subscribe => {
+                let player = self.player.as_deref().ok_or(io::ErrorKind::NotConnected)?;
+                let line = command_line(player, "c3listen1 ?")?;
+                self.write(line.as_bytes(), now)?;
+                self.subscription = Some(Subscription::Ack {
+                    until: now + SUBSCRIPTION_TIMEOUT,
+                });
+                false
+            }
+            Subscription::Ack { until } | Subscription::Initial { until } => now >= until,
+            Subscription::Live {
+                resync_until: Some(until),
+                ..
+            } => now >= until,
+            _ => false,
+        };
+        if timed_out {
+            self.disconnect(now);
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "MA event status not ready",
+            ));
         }
         Ok(())
     }
@@ -261,8 +375,7 @@ impl MaClient {
                 self.connecting = pending;
                 self.connect_deadline = now + CONNECT_TIMEOUT;
                 if !pending {
-                    self.retry = RETRY_MIN;
-                    self.next_poll = now;
+                    self.tcp_connected(now);
                 }
                 Ok(())
             }
@@ -293,8 +406,7 @@ impl MaClient {
                 return Err(error);
             }
             self.connecting = false;
-            self.retry = RETRY_MIN;
-            self.next_poll = now;
+            self.tcp_connected(now);
         }
         if events & libc::POLLOUT != 0 {
             self.flush()?;
@@ -329,7 +441,7 @@ impl MaClient {
                             self.discard_line = false;
                             continue;
                         }
-                        if let Some(status) = self.parse(&line, local) {
+                        if let Some(status) = self.parse(&line, local, now)? {
                             statuses.push(status);
                         }
                         self.rx = line;
@@ -349,11 +461,23 @@ impl MaClient {
         Ok(statuses)
     }
 
+    fn tcp_connected(&mut self, now: Instant) {
+        if self.subscription.is_some() {
+            self.subscription = Some(Subscription::new(now));
+        } else {
+            self.retry = RETRY_MIN;
+            self.next_poll = now;
+        }
+    }
+
     fn disconnect(&mut self, now: Instant) {
         self.stream = None;
         self.connecting = false;
         self.player = None;
         self.power = None;
+        if self.subscription.is_some() {
+            self.subscription = Some(Subscription::new(now));
+        }
         self.rx.clear();
         self.discard_line = false;
         self.tx.clear();
@@ -414,20 +538,91 @@ impl MaClient {
         Ok(())
     }
 
-    fn parse(&mut self, line: &[u8], local: IpAddr) -> Option<MaStatus> {
+    fn parse(&mut self, line: &[u8], local: IpAddr, now: Instant) -> io::Result<Option<MaStatus>> {
         if self.player.is_none() {
-            if !line.starts_with(b"players ") {
-                return None;
+            if line.starts_with(b"players ") {
+                self.player = discover_player(line, local);
+                if self.player.is_some() && self.subscription.is_some() {
+                    self.subscription = Some(Subscription::Subscribe);
+                }
             }
-            self.player = discover_player(line, local);
-            return None;
+            return Ok(None);
         }
-        let status = parse_status(line, self.player_id()?);
+        if let Some(subscription) = self.subscription {
+            return self.parse_event(line, subscription, now);
+        }
+        let status = parse_status(line, self.player_id().ok_or(io::ErrorKind::NotConnected)?);
         if let Some(power) = status.power {
             self.power = Some(power);
         }
-        (status != MaStatus::default()).then_some(status)
+        Ok((status != MaStatus::default()).then_some(status))
     }
+
+    fn parse_event(
+        &mut self,
+        line: &[u8],
+        subscription: Subscription,
+        now: Instant,
+    ) -> io::Result<Option<MaStatus>> {
+        let mut fields = tokens(line);
+        if fields.next().as_deref() != self.player.as_deref() {
+            return Ok(None);
+        }
+        match fields.next().as_deref() {
+            Some("c3listen1") if matches!(subscription, Subscription::Ack { .. }) => {
+                if fields.next().as_deref() != Some("ok") || fields.next().is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "MA event status not supported",
+                    ));
+                }
+                self.subscription = Some(Subscription::Initial {
+                    until: now + SUBSCRIPTION_TIMEOUT,
+                });
+                Ok(None)
+            }
+            Some("c3state1") => {
+                let Some(seq) = fields.next().and_then(|n| n.parse::<u32>().ok()) else {
+                    return Ok(None);
+                };
+                let ordered = match subscription {
+                    Subscription::Initial { .. } => seq == 0,
+                    Subscription::Live { seq: prev, .. } => {
+                        (1..(1 << 31)).contains(&seq.wrapping_sub(prev))
+                    }
+                    _ => false,
+                };
+                if !ordered {
+                    return Ok(None);
+                }
+                match parse_snapshot(fields) {
+                    EventSnapshot::Gone => Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "MA player disconnected",
+                    )),
+                    EventSnapshot::Invalid => Ok(None),
+                    EventSnapshot::Status(status) => {
+                        self.power = status.power;
+                        self.retry = RETRY_MIN;
+                        self.subscription = Some(Subscription::Live {
+                            seq,
+                            resync_until: None,
+                        });
+                        Ok(Some(status))
+                    }
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn command_line(player: &str, command: &str) -> io::Result<String> {
+    let size = player.len() + command.len() + 2;
+    if size > 255 || command.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(format!("{player} {command}\n"))
 }
 
 fn connect(addr: SocketAddrV4) -> io::Result<(TcpStream, bool)> {
@@ -577,6 +772,92 @@ fn parse_status(line: &[u8], id: &str) -> MaStatus {
     status
 }
 
+enum EventSnapshot {
+    Invalid,
+    Gone,
+    Status(MaStatus),
+}
+
+fn parse_snapshot(fields: impl Iterator<Item = String>) -> EventSnapshot {
+    let mut status = MaStatus {
+        snapshot: true,
+        ..MaStatus::default()
+    };
+    let mut seen = 0u8;
+    let mut connected = None;
+    for field in fields {
+        let Some((key, value)) = field.split_once(':') else {
+            return EventSnapshot::Invalid;
+        };
+        let bit = match key {
+            "player_connected" => {
+                connected = parse_bit(value);
+                1
+            }
+            "power" => {
+                status.power = parse_bit(value);
+                if status.power.is_none() && !value.is_empty() {
+                    return EventSnapshot::Invalid;
+                }
+                2
+            }
+            "mode" => {
+                status.mode = match value {
+                    "play" => Some(MaMode::Play),
+                    "pause" => Some(MaMode::Pause),
+                    "stop" => Some(MaMode::Stop),
+                    "" => None,
+                    _ => return EventSnapshot::Invalid,
+                };
+                4
+            }
+            "mixer volume" => {
+                status.volume = value.parse::<u8>().ok().filter(|n| *n <= 100);
+                if status.volume.is_none() && !value.is_empty() {
+                    return EventSnapshot::Invalid;
+                }
+                8
+            }
+            "title" => {
+                status.title = bounded(value, 127);
+                16
+            }
+            "artist" => {
+                status.artist = bounded(value, 127);
+                32
+            }
+            "album" => {
+                status.album = bounded(value, 127);
+                64
+            }
+            "artwork_url" => {
+                status.artwork_url = bounded(value, 255);
+                128
+            }
+            _ => return EventSnapshot::Invalid,
+        };
+        if seen & bit != 0 {
+            return EventSnapshot::Invalid;
+        }
+        seen |= bit;
+    }
+    if connected == Some(false) {
+        return EventSnapshot::Gone;
+    }
+    if seen != u8::MAX || connected != Some(true) {
+        return EventSnapshot::Invalid;
+    }
+    EventSnapshot::Status(status)
+}
+
+fn parse_bit(value: &str) -> Option<bool> {
+    match value {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
 fn parse_volume(value: &str) -> Option<u8> {
     let n: i16 = value.parse().ok()?;
     (n >= 0).then_some(n.min(100) as u8)
@@ -661,11 +942,11 @@ mod tests {
 
     #[test]
     fn cli_selects_local_player_and_ignores_next_track_metadata() {
-        let local = "10.0.100.3".parse().unwrap();
-        let reply = b"players 0 100 count%3A2 playerid%3Aaaa ip%3A10.0.100.9%3A20 playerid%3A02%3A22%3A6c%3Ab8%3A85%3Aac ip%3A10.0.100.3%3A20";
+        let local = "192.0.2.42".parse().unwrap();
+        let reply = b"players 0 100 count%3A2 playerid%3Aaaa ip%3A192.0.2.84%3A20 playerid%3A02%3A00%3A00%3A00%3A00%3A42 ip%3A192.0.2.42%3A20";
         let id = discover_player(reply, local).unwrap();
-        assert_eq!(id, "02:22:6c:b8:85:ac");
-        let line = b"02%3A22%3A6c%3Ab8%3A85%3Aac status - 1 mode%3Aplay power%3A1 mixer%20volume%3A55 playlist_cur_index%3A5 playlist%20index%3A5 title%3AMy%20Song artist%3AArtist playlist%20index%3A6 title%3ANext";
+        assert_eq!(id, "02:00:00:00:00:42");
+        let line = b"02%3A00%3A00%3A00%3A00%3A42 status - 1 mode%3Aplay power%3A1 mixer%20volume%3A55 playlist_cur_index%3A5 playlist%20index%3A5 title%3AMy%20Song artist%3AArtist playlist%20index%3A6 title%3ANext";
         let status = parse_status(line, &id);
         assert_eq!(status.mode, Some(MaMode::Play));
         assert_eq!(status.power, Some(true));
@@ -728,7 +1009,7 @@ mod tests {
             client.send("button pause\npower 0").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
-        client.tick(now + POLL_INTERVAL).unwrap();
+        client.tick(now + LEGACY_POLL_INTERVAL).unwrap();
         cmd.clear();
         incoming.read_line(&mut cmd).unwrap();
         assert_eq!(cmd, "player status - 1 tags:alKd\n");
@@ -757,5 +1038,244 @@ mod tests {
         assert!(client.fd().is_none());
         client.tick(now + RETRY_MIN).unwrap();
         assert!(client.fd().is_some());
+    }
+    const PLAYER: &str = "02:00:00:00:00:42";
+    const ENCODED_PLAYER: &str = "02%3A00%3A00%3A00%3A00%3A42";
+
+    fn subscribe(now: Instant) -> (MaClient, TcpStream, BufReader<TcpStream>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_nodelay(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut reader = BufReader::new(peer.try_clone().unwrap());
+        let mut client = MaClient::new("127.0.0.1".into(), 9090, true).with_event_status(true);
+        client.stream = Some(stream);
+        client.tcp_connected(now);
+        client.tick(now).unwrap();
+        expect_wire(&mut reader, "players 0 100\n");
+        assert!(
+            client
+                .parse(
+                    b"players 0 100 playerid%3A02%3A00%3A00%3A00%3A00%3A42 ip%3A127.0.0.1%3A42",
+                    "127.0.0.1".parse().unwrap(),
+                    now,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(client.player_id().is_none());
+        assert_eq!(client.status_feed(), "waiting");
+        assert_eq!(
+            client.send("button pause").unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        client.tick(now).unwrap();
+        expect_wire(&mut reader, &format!("{PLAYER} c3listen1 ?\n"));
+        assert!(client.player_id().is_none());
+        (client, peer, reader)
+    }
+
+    fn expect_wire(peer: &mut BufReader<TcpStream>, expected: &str) {
+        let mut line = String::new();
+        assert_ne!(peer.read_line(&mut line).unwrap(), 0);
+        assert_eq!(line, expected);
+    }
+
+    fn silent(peer: &TcpStream) {
+        peer.set_nonblocking(true).unwrap();
+        let mut buf = [0; 128];
+        assert_eq!(
+            peer.peek(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        peer.set_nonblocking(false).unwrap();
+    }
+
+    fn event_line(seq: u32, power: &str, mode: &str, volume: &str, title: &str) -> String {
+        format!(
+            "{ENCODED_PLAYER} c3state1 {seq} player_connected%3A1 power%3A{power} mode%3A{mode} mixer%20volume%3A{volume} title%3A{title} artist%3A album%3A artwork_url%3A"
+        )
+    }
+
+    fn parse_event_wire(
+        client: &mut MaClient,
+        line: &str,
+        now: Instant,
+    ) -> io::Result<Option<MaStatus>> {
+        client.parse(line.as_bytes(), "127.0.0.1".parse().unwrap(), now)
+    }
+
+    #[test]
+    fn event_subscription_is_idle_and_only_authoritative_snapshots_update_state() {
+        let now = Instant::now();
+        let (mut client, mut peer, mut reader) = subscribe(now);
+        let before = event_line(0, "1", "play", "42", "Synthetic");
+        assert!(
+            parse_event_wire(&mut client, &before, now)
+                .unwrap()
+                .is_none()
+        );
+        let fragment = format!("{ENCODED_PLAYER} c3listen1 ok\n");
+        peer.write_all(fragment.as_bytes()).unwrap();
+        peer.write_all(&before.as_bytes()[..22]).unwrap();
+        assert!(client.ready(libc::POLLIN, now).unwrap().is_empty());
+        peer.write_all(&[&before.as_bytes()[22..], b"\n"].concat())
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        let status = loop {
+            let updates = client.ready(libc::POLLIN, now).unwrap();
+            if let Some(update) = updates.into_iter().next() {
+                break update;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(status.snapshot);
+        assert_eq!(status.mode, Some(MaMode::Play));
+        assert_eq!(status.volume, Some(42));
+        assert_eq!(status.title.as_deref(), Some("Synthetic"));
+        assert_eq!(client.player_id(), Some(PLAYER));
+        assert_eq!(client.status_feed(), "events");
+        for n in 1..=90 {
+            client.tick(now + Duration::from_secs(n)).unwrap();
+        }
+        client.legacy_readback(true).unwrap();
+        silent(&peer);
+        client.send("button play_pause").unwrap();
+        expect_wire(&mut reader, &format!("{PLAYER} button play_pause\n"));
+        assert!(
+            parse_event_wire(
+                &mut client,
+                &format!("{ENCODED_PLAYER} mixer volume 99"),
+                now
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            parse_event_wire(&mut client, &before, now)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_event_wire(&mut client, &event_line(1, "1", "play", "101", ""), now)
+                .unwrap()
+                .is_none()
+        );
+        let off = parse_event_wire(&mut client, &event_line(1, "0", "stop", "29", ""), now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (off.power, off.mode, off.volume, off.title),
+            (Some(false), Some(MaMode::Stop), Some(29), None)
+        );
+        silent(&peer);
+    }
+
+    #[test]
+    fn event_resync_is_one_shot_across_sequence_wrap_and_terminal_loss() {
+        let now = Instant::now();
+        let (mut client, peer, mut reader) = subscribe(now);
+        parse_event_wire(&mut client, &format!("{ENCODED_PLAYER} c3listen1 ok"), now).unwrap();
+        assert!(
+            parse_event_wire(&mut client, &event_line(1, "1", "pause", "45", ""), now)
+                .unwrap()
+                .is_none()
+        );
+        let unknown = parse_event_wire(&mut client, &event_line(0, "", "pause", "", ""), now)
+            .unwrap()
+            .unwrap();
+        assert_eq!((unknown.power, unknown.volume), (None, None));
+        client.subscription = Some(Subscription::Live {
+            seq: u32::MAX,
+            resync_until: None,
+        });
+        client.resync(now).unwrap();
+        client.resync(now + Duration::from_secs(1)).unwrap();
+        expect_wire(&mut reader, &format!("{PLAYER} c3status1 ?\n"));
+        silent(&peer);
+        let live = parse_event_wire(&mut client, &event_line(0, "1", "pause", "45", ""), now)
+            .unwrap()
+            .unwrap();
+        assert_eq!((live.mode, live.volume), (Some(MaMode::Pause), Some(45)));
+        assert!(
+            parse_event_wire(
+                &mut client,
+                &event_line(u32::MAX, "1", "play", "99", ""),
+                now
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(
+            parse_event_wire(
+                &mut client,
+                &format!("{ENCODED_PLAYER} c3state1 1 player_connected%3A0"),
+                now
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::NotConnected
+        );
+    }
+
+    #[test]
+    fn event_mode_rejects_an_unpatched_server_without_switching_to_queries() {
+        let now = Instant::now();
+        let (mut client, mut peer, reader) = subscribe(now);
+        peer.write_all(format!("{ENCODED_PLAYER} c3listen1 %3F\n").as_bytes())
+            .unwrap();
+        assert_eq!(
+            client.ready(libc::POLLIN, now).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(!client.connected());
+        assert!(client.player_id().is_none());
+        assert!(matches!(
+            client.subscription,
+            Some(Subscription::Discover { tries: 0, .. })
+        ));
+        assert_eq!(client.retry, RETRY_MIN * 2);
+        client.tick(now + Duration::from_secs(1)).unwrap();
+        assert!(client.fd().is_none());
+        drop(reader);
+        drop(peer);
+    }
+
+    #[test]
+    fn unanswered_discovery_and_resync_have_finite_attempts() {
+        let now = Instant::now();
+        let (mut client, peer, mut reader) = subscribe(now);
+        client.player = None;
+        client.subscription = Some(Subscription::new(now));
+        for i in 0..DISCOVERY_TRIES {
+            client
+                .tick(now + DISCOVERY_INTERVAL * u32::from(i))
+                .unwrap();
+            expect_wire(&mut reader, "players 0 100\n");
+        }
+        assert_eq!(
+            client
+                .tick(now + DISCOVERY_INTERVAL * u32::from(DISCOVERY_TRIES))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(!client.connected());
+        drop(reader);
+        drop(peer);
+
+        let (mut client, _peer, mut reader) = subscribe(now);
+        parse_event_wire(&mut client, &format!("{ENCODED_PLAYER} c3listen1 ok"), now).unwrap();
+        parse_event_wire(&mut client, &event_line(0, "1", "play", "35", ""), now).unwrap();
+        client.resync(now).unwrap();
+        expect_wire(&mut reader, &format!("{PLAYER} c3status1 ?\n"));
+        assert_eq!(
+            client.tick(now + SUBSCRIPTION_TIMEOUT).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(!client.connected());
     }
 }
