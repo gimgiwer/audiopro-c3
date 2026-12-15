@@ -1,6 +1,10 @@
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(feature = "dbat-tap")]
+mod dbat;
 mod dsp;
+#[cfg(feature = "dbat-tap")]
+mod tap;
 
 use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use core::mem::{MaybeUninit, size_of};
@@ -158,6 +162,10 @@ struct Plugin {
     ext: Extplug,
     path: *mut c_char,
     eq: Eq,
+    #[cfg(feature = "dbat-tap")]
+    tap_only: bool,
+    #[cfg(feature = "dbat-tap")]
+    tap: Option<tap::Tap>,
 }
 
 static CALLBACKS: Callbacks = Callbacks {
@@ -216,6 +224,18 @@ unsafe extern "C" fn init(ext: *mut Extplug) -> c_int {
     };
     if channels == 0 || channels > MAX_CHANNELS as c_uint {
         return -libc::EINVAL;
+    }
+    // SAFETY: this callback owns the plugin until it returns.
+    #[cfg(feature = "dbat-tap")]
+    unsafe {
+        if (*plugin).tap_only {
+            (*plugin).tap = if channels == 2 {
+                tap::Tap::open(rate)
+            } else {
+                None
+            };
+            return 0;
+        }
     }
     let mut buf = [0; CONFIG_LIMIT + 1];
     // SAFETY: Plugin owns the path and is alive until ALSA invokes close after init.
@@ -289,8 +309,11 @@ unsafe extern "C" fn transfer(
         return c_long::from(-libc::EINVAL);
     }
     // SAFETY: ALSA serializes callbacks within one extplug, and owns the channel areas.
-    let state = unsafe { &mut (*(*ext).private_data.cast::<Plugin>()).eq };
+    let plugin = unsafe { &mut *(*ext).private_data.cast::<Plugin>() };
+    let state = &mut plugin.eq;
     let active = state.is_active();
+    #[cfg(feature = "dbat-tap")]
+    let mut copied = [None; 2];
     for channel in 0..count_channels {
         // SAFETY: arrays have count_channels entries per ALSA's transfer contract.
         let (from, to) = unsafe { (*src.add(channel), *dst.add(channel)) };
@@ -302,6 +325,15 @@ unsafe extern "C" fn transfer(
         };
         // SAFETY: ALSA owns and provides both valid sample spans; unaligned PCM is legal.
         unsafe { transfer_channel(state, active, channel, from, to, count as usize) };
+        #[cfg(feature = "dbat-tap")]
+        if let Some(span) = copied.get_mut(channel) {
+            *span = Some(to);
+        }
+    }
+    #[cfg(feature = "dbat-tap")]
+    if let (Some(tap), [Some(left), Some(right)]) = (&mut plugin.tap, copied) {
+        // SAFETY: these are the two validated ALSA spans just written by the copy.
+        unsafe { tap.observe(left, right, count as usize) };
     }
     result
 }
@@ -351,6 +383,40 @@ unsafe extern "C" fn _snd_pcm_c3eq_open(
     stream: c_int,
     mode: c_int,
 ) -> c_int {
+    // SAFETY: ALSA owns the same pointers required by the common entry.
+    unsafe { open_plugin(result, name, root, config, stream, mode, false) }
+}
+
+#[cfg(feature = "dbat-tap")]
+#[unsafe(no_mangle)]
+pub static mut __snd_pcm_c3tap_open_dlsym_pcm_001: c_char = 0;
+
+#[cfg(feature = "dbat-tap")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn _snd_pcm_c3tap_open(
+    result: *mut *mut Pcm,
+    name: *const c_char,
+    root: *mut Config,
+    config: *mut Config,
+    stream: c_int,
+    mode: c_int,
+) -> c_int {
+    if stream != 0 {
+        return -libc::EINVAL; // Playback only; never open a recording path.
+    }
+    // SAFETY: ALSA owns the same pointers required by the common entry.
+    unsafe { open_plugin(result, name, root, config, stream, mode, true) }
+}
+
+unsafe fn open_plugin(
+    result: *mut *mut Pcm,
+    name: *const c_char,
+    root: *mut Config,
+    config: *mut Config,
+    stream: c_int,
+    mode: c_int,
+    tap_only: bool,
+) -> c_int {
     if result.is_null() || config.is_null() {
         return -libc::EINVAL;
     }
@@ -370,7 +436,7 @@ unsafe extern "C" fn _snd_pcm_c3eq_open(
             match CStr::from_ptr(id).to_bytes() {
                 b"comment" | b"type" | b"hint" => {}
                 b"slave" => slave = item,
-                b"conf" if snd_config_get_string(item, &mut path) == 0 => {}
+                b"conf" if !tap_only && snd_config_get_string(item, &mut path) == 0 => {}
                 _ => return -libc::EINVAL,
             }
         }
@@ -381,8 +447,12 @@ unsafe extern "C" fn _snd_pcm_c3eq_open(
         if plugin.is_null() {
             return -libc::ENOMEM;
         }
-        let path = libc::strdup(path);
-        if path.is_null() {
+        let path = if tap_only {
+            ptr::null_mut()
+        } else {
+            libc::strdup(path)
+        };
+        if !tap_only && path.is_null() {
             libc::free(plugin.cast());
             return -libc::ENOMEM;
         }
@@ -391,7 +461,11 @@ unsafe extern "C" fn _snd_pcm_c3eq_open(
             Plugin {
                 ext: Extplug {
                     version: VERSION,
-                    name: c"Audio Pro C3 EQ".as_ptr(),
+                    name: if tap_only {
+                        c"Audio Pro C3 beat tap".as_ptr()
+                    } else {
+                        c"Audio Pro C3 EQ".as_ptr()
+                    },
                     callback: &CALLBACKS,
                     private_data: plugin.cast(),
                     pcm: ptr::null_mut(),
@@ -406,6 +480,10 @@ unsafe extern "C" fn _snd_pcm_c3eq_open(
                 },
                 path,
                 eq: Eq::default(),
+                #[cfg(feature = "dbat-tap")]
+                tap_only,
+                #[cfg(feature = "dbat-tap")]
+                tap: None,
             },
         );
         let ext = &raw mut (*plugin).ext;
