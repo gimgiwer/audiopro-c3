@@ -58,12 +58,15 @@ procd_set_param() {
             mock_started=1
             if [ "$mock_service" = mcud ]; then
                 printf '%s\n' "$@" > /tmp/mcud-command
-                rm -f /tmp/mcud-presets
+                rm -f /tmp/mcud-presets /tmp/mcud-standalone-preset-rpc
             fi
             ;;
         env)
             if [ "$mock_service" = mcud ]; then
-                printf '%s\n' "$2" > /tmp/mcud-presets
+                case "$2" in
+                    MCUD_MA_PANEL_PRESETS=*) printf '%s\n' "$2" > /tmp/mcud-presets ;;
+                    MCUD_STANDALONE_PRESET_RPC=*) printf '%s\n' "$2" > /tmp/mcud-standalone-preset-rpc ;;
+                esac
             fi
             ;;
     esac
@@ -116,7 +119,7 @@ match args:
 REPLAY = r"""
 set -eu
 enable_all() {
-    rm -f /etc/rc.d/* /tmp/running-* /tmp/trace /tmp/mcud-presets
+    rm -f /etc/rc.d/* /tmp/running-* /tmp/trace /tmp/mcud-presets /tmp/mcud-standalone-preset-rpc
     for script in /etc/init.d/*; do
         [ "$(basename "$script")" = rcS ] || /etc/rc.common "$script" enable
     done
@@ -157,6 +160,7 @@ grep -q '^start squeezelite$' /tmp/trace
 reject '^start (librespot|shairport-sync|mpd|upmpdcli)$' /tmp/trace
 test ! -e /etc/rc.d/S90librespot
 test ! -e /tmp/mcud-presets
+test ! -e /tmp/mcud-standalone-preset-rpc
 grep -qx -- '-o' /tmp/mcud-command
 printf '%s\n' 'smarthome first boot: no local audio registered; MCUD presets default off'
 
@@ -174,6 +178,7 @@ printf '%s\n' 'cached boot paths and direct start: local Spotify cannot register
 uci -q set mcud.main.ma_panel_presets=2,4
 /etc/init.d/mcud restart
 grep -qx 'MCUD_MA_PANEL_PRESETS=2,4' /tmp/mcud-presets
+test ! -e /tmp/mcud-standalone-preset-rpc
 
 # Explicit transitions: old renderer stops before the next owner starts.
 : > /tmp/trace
@@ -184,6 +189,7 @@ grep -q '^start librespot$' /tmp/trace
 grep -q '^start shairport-sync$' /tmp/trace
 test ! -e /tmp/running-squeezelite
 test ! -e /tmp/mcud-presets
+grep -qx 'MCUD_STANDALONE_PRESET_RPC=1' /tmp/mcud-standalone-preset-rpc
 reject '^-o$' /tmp/mcud-command
 reject '^-A$' /tmp/mcud-command
 
@@ -194,6 +200,7 @@ test ! -e /tmp/running-librespot
 test -e /tmp/running-squeezelite
 test "$(grep -n '^stop librespot$' /tmp/trace | cut -d: -f1)" -lt      "$(grep -n '^start squeezelite$' /tmp/trace | cut -d: -f1)"
 grep -qx 'MCUD_MA_PANEL_PRESETS=2,4' /tmp/mcud-presets
+test ! -e /tmp/mcud-standalone-preset-rpc
 printf '%s\n' 'explicit standalone/smarthome transitions: previous renderer stops first; presets only smarthome'
 
 # Fresh standalone selection before first boot should skip the S15 renderer even
@@ -206,6 +213,7 @@ test -L /etc/rc.d/S15squeezelite
 grep -q '^start librespot$' /tmp/trace
 reject '^start squeezelite$' /tmp/trace
 test ! -e /tmp/mcud-presets
+grep -qx 'MCUD_STANDALONE_PRESET_RPC=1' /tmp/mcud-standalone-preset-rpc
 printf '%s\n' 'standalone first boot: local service registers; no MA renderer start'
 """
 

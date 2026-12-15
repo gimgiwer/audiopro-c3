@@ -352,7 +352,7 @@ impl Daemon {
         sent
     }
 
-    fn spawn(&mut self, path: &str, args: &[&str]) {
+    fn spawn(&mut self, path: &str, args: &[&str]) -> bool {
         if self.children.len() < 32 {
             match Command::new(path)
                 .args(args)
@@ -361,11 +361,15 @@ impl Daemon {
                 .stderr(Stdio::null())
                 .spawn()
             {
-                Ok(child) => self.children.push(child),
+                Ok(child) => {
+                    self.children.push(child);
+                    return true;
+                }
                 Err(err) if self.cfg.log >= 2 => eprintln!("mcud: {path}: {err}"),
                 Err(_) => {}
             }
         }
+        false
     }
 
     fn publish(&self, suffix: &str, body: &str, retained: bool) {
@@ -622,11 +626,11 @@ impl Daemon {
         self.effects.push(Event::Button(name.to_owned()));
     }
 
-    fn preset(&mut self, n: u8, announce: bool) {
+    fn preset(&mut self, n: u8, announce: bool) -> bool {
         if announce {
             self.button(&format!("preset_{n}"), true);
         }
-        self.spawn("/usr/bin/audiopro_preset_handler.sh", &[&n.to_string()]);
+        self.spawn("/usr/bin/audiopro_preset_handler.sh", &[&n.to_string()])
     }
 
     fn panel_transport(&mut self, op: Transport, now: Instant) {
@@ -655,15 +659,25 @@ impl Daemon {
             self.panel.confirmed_source(),
         ) {
             PanelPresetRoute::MusicAssistant(command) => {
-                // No local/MQTT fallback, no wake/volume change, no queued retry.
                 // KEY+RDY still only acknowledges receipt of a physical key.
-                if self.ma.connected() && self.ma.player_id().is_some() && self.ma_send(command) {
-                    self.ma_preset_emitted = Some(now);
-                }
+                self.submit_ma_preset(command, now);
             }
-            PanelPresetRoute::Legacy => self.preset(n, true),
+            PanelPresetRoute::Legacy => {
+                self.preset(n, true);
+            }
             PanelPresetRoute::Ignore => {}
         }
+    }
+
+    fn submit_ma_preset(&mut self, command: &str, now: Instant) -> bool {
+        // Only submit on this connection. No wake, other route, or retry on failure.
+        if !self.ma.connected() || self.ma.player_id().is_none() || !self.ma_send(command) {
+            return false;
+        }
+        // MA may receive the command before its next status poll. This marks
+        // a submission, not acceptance by the provider or actual playback.
+        self.ma_preset_emitted = Some(now);
+        true
     }
 
     fn frame(&mut self, frame: &[u8], now: Instant) {
@@ -932,7 +946,9 @@ impl Daemon {
                     self.spawn("/usr/bin/player_control.sh", &["stop"]);
                 }
             }
-            "REBOOT" => self.spawn("/sbin/reboot", &[]),
+            "REBOOT" => {
+                self.spawn("/sbin/reboot", &[]);
+            }
             "POWEROFF" => self.poweroff = true,
             _ => {
                 if let Some(n) = cmd
