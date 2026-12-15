@@ -159,6 +159,14 @@ does not establish a capture path. Proving one requires board-level tracing or
 a known input signal observed at the Linkplay RX pin / captured as PCM. Until
 then, no AUX/Bluetooth audio is promised to the light analyzer.
 
+There is model-specific positive evidence: [the C3 manual's Restreaming
+section](https://fccid.io/m/23ec9f532d224997ac921f7ae8d77c6c1b60c0d028afdb3bdeca4a3ee14be294.pdf#page=9)
+documents sending a connected input to grouped speakers over Wi-Fi. Alongside
+the 2021 `asoundrc`/`asoundrc_48k` capture endpoint and controller capture
+threads, this makes stock line-in capture a credible lead. It does not disclose
+the C3 board's signal route, confirm Bluetooth restreaming separately, or make
+that stream accessible in the current playback-only OpenWrt image.
+
 ---
 
 ## 3. Historical stock runtime layout (16 MiB SPI NOR, `/proc/mtd`)
