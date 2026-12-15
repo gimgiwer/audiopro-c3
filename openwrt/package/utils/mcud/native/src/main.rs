@@ -3,6 +3,8 @@ mod config;
 mod ma;
 #[cfg(any(test, feature = "openwrt"))]
 mod os;
+#[cfg(all(feature = "album-palette", any(test, feature = "openwrt")))]
+mod palette;
 #[cfg(any(test, feature = "openwrt"))]
 mod panel;
 #[cfg(any(test, feature = "openwrt"))]

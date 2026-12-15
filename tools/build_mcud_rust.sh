@@ -41,9 +41,18 @@ export STAGING_DIR RUSTC RUSTDOC CARGO_TARGET_DIR CARGO_TARGET_MIPSEL_UNKNOWN_LI
 export CARGO_ENCODED_RUSTFLAGS
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}
 
+features=openwrt
+case "${MCUD_ALBUM_PALETTE:-0}" in
+0) ;;
+1) features=$features,album-palette ;;
+*)
+	echo 'MCUD_ALBUM_PALETTE must be 0 or 1' >&2
+	exit 2
+	;;
+esac
 "$RUSTC" --version --verbose
 "$cargo" build --manifest-path "$manifest" --locked --offline \
-	-Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size --target mipsel-unknown-linux-musl --release --features openwrt
+	-Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size --target mipsel-unknown-linux-musl --release --features "$features"
 tmp=$(mktemp "$dest/.mcud-rust.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM

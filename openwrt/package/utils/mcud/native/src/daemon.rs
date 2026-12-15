@@ -83,6 +83,8 @@ struct Daemon {
     user_muted: bool,
     mqtt: Option<Mqtt>,
     ma: MaClient,
+    #[cfg(feature = "album-palette")]
+    palette_socket: Option<std::os::unix::net::UnixDatagram>,
     status: MaStatus,
     wrote_meta: bool,
     last_meta: Option<String>,
@@ -137,6 +139,8 @@ impl Daemon {
             panel.restore_battery(&battery);
         }
         let ma = MaClient::new(cfg.ma_host.clone(), cfg.ma_port, cfg.ma_owns);
+        #[cfg(feature = "album-palette")]
+        let (ma, palette_socket) = configure_palette(ma, cfg.ma_owns, now);
         let mixer = init_mixer(volume)
             .inspect_err(|err| eprintln!("mcud: ALSA not ready; keeping mute: {err}"))
             .ok();
@@ -164,6 +168,8 @@ impl Daemon {
             user_muted: false,
             mqtt,
             ma,
+            #[cfg(feature = "album-palette")]
+            palette_socket,
             status: MaStatus::default(),
             wrote_meta: false,
             last_meta: None,
@@ -221,9 +227,23 @@ impl Daemon {
     }
 
     fn clear_source(&mut self) {
+        #[cfg(feature = "album-palette")]
+        {
+            self.ma.revoke_palette();
+            self.emit_palette();
+        }
         self.ma_preset_emitted = None;
         self.panel.forget_confirmed_source();
         self.publish_source(None);
+    }
+
+    #[cfg(feature = "album-palette")]
+    fn emit_palette(&mut self) {
+        if let Some(frame) = self.ma.take_palette()
+            && let Some(socket) = &self.palette_socket
+        {
+            let _ = socket.send_to(&frame, "/tmp/c3-dbat/frames");
+        }
     }
 
     fn serial_error(&mut self, err: io::Error) {
@@ -969,6 +989,14 @@ impl Daemon {
         }
         let ma_was_connected = self.ma.connected();
         let _ = self.ma.tick(now);
+        #[cfg(feature = "album-palette")]
+        {
+            self.ma.palette_tick(
+                self.source_lease.is_some() && self.panel.confirmed_source() == Some(Source::Wifi),
+                now,
+            );
+            self.emit_palette();
+        }
         if ma_was_connected && !self.ma.connected() {
             self.ma_lost(now);
         }
@@ -1202,6 +1230,8 @@ impl Daemon {
                         self.apply_ma(update, now);
                     }
                 }
+                #[cfg(feature = "album-palette")]
+                self.emit_palette();
                 if was_connected && !self.ma.connected() {
                     self.ma_lost(now);
                 }
@@ -1260,6 +1290,30 @@ fn update_source_mirror(source: Option<Source>) {
         None => b"unknown\n",
     };
     let _ = persist(SOURCE_FILE, bytes);
+}
+
+#[cfg(feature = "album-palette")]
+fn configure_palette(
+    mut ma: MaClient,
+    owns: bool,
+    now: Instant,
+) -> (MaClient, Option<std::os::unix::net::UnixDatagram>) {
+    use crate::palette::{Client, Key};
+    use std::os::unix::net::UnixDatagram;
+
+    // Compile feature alone does not activate this. An absent key leaves
+    // standard LMS polling completely unchanged.
+    let socket = (|| {
+        if !owns {
+            return None;
+        }
+        let key = Key::load(Path::new("/etc/mcud-palette.key")).ok()?;
+        let socket = UnixDatagram::unbound().ok()?;
+        socket.set_nonblocking(true).ok()?;
+        ma.set_palette(Client::new(key, now));
+        Some(socket)
+    })();
+    (ma, socket)
 }
 
 fn persist(path: &str, bytes: &[u8]) -> io::Result<()> {

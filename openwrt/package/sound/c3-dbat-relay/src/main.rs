@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+#[cfg(feature = "album-palette")]
+mod palette;
 mod policy;
 #[cfg(not(test))]
 mod sys;

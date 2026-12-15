@@ -27,8 +27,16 @@ CARGO_ENCODED_RUSTFLAGS=${flags:+$flags$sep}-Ctarget-feature=-crt-static
 CARGO_ENCODED_RUSTFLAGS=$CARGO_ENCODED_RUSTFLAGS${sep}-Clink-arg=-msoft-float${sep}-Zlocation-detail=none
 CARGO_ENCODED_RUSTFLAGS=$CARGO_ENCODED_RUSTFLAGS${sep}-Clink-arg=-Wl,-z,now,-z,relro,-z,defs,-z,max-page-size=4096
 export STAGING_DIR RUSTC CARGO_TARGET_DIR CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER CARGO_ENCODED_RUSTFLAGS
+case "${C3_DBAT_ALBUM_PALETTE:-0}" in
+0) set -- ;;
+1) set -- --features album-palette ;;
+*)
+	echo 'C3_DBAT_ALBUM_PALETTE must be 0 or 1' >&2
+	exit 2
+	;;
+esac
 "$cargo" build --manifest-path "$manifest" --locked --offline \
-	-Zbuild-std=core --target mipsel-unknown-linux-musl --release
+	-Zbuild-std=core --target mipsel-unknown-linux-musl --release "$@"
 tmp=$(mktemp "$dest/.dbat-relay.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
