@@ -44,8 +44,12 @@ enum Input {
 struct PlaybackMirror(Option<bool>);
 
 impl PlaybackMirror {
+    fn wire_playing(playing: bool, mixer_ready: bool) -> bool {
+        playing && mixer_ready
+    }
+
     fn update(&mut self, playing: bool, mixer_ready: bool) -> Option<&'static [u8]> {
-        let wire = playing && mixer_ready;
+        let wire = Self::wire_playing(playing, mixer_ready);
         if self.0.replace(wire) == Some(wire) {
             None
         } else if wire {
@@ -611,7 +615,7 @@ impl Daemon {
             www: self.www,
             mic: Path::new("/dev/dsp1").exists(),
             visible_volume: self.visible_volume(),
-            playing: self.playing,
+            playing: PlaybackMirror::wire_playing(self.playing, self.mixer.is_some()),
         };
         if self.cfg.log >= 2 {
             eprintln!("mcud: UART RX: [{}]", String::from_utf8_lossy(frame));
