@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -320,6 +322,70 @@ def native_peers(mac: str, address: str, *, idle: bool) -> None:
 
 
 SOLOIST_STORAGE = Path("/data/spotify_connect")
+SOLOIST_BINARY = Path("/data/soloist/soloist")
+SOLOIST_RESTRICTED_SHA = (
+    "8fdf5987812d32a707b977ff720b3883ac3112162f4c469b5341ebfe07d85c44"
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _RestrictedSoloist:
+    # argv may carry the Spotify key; never include it in repr/diagnostics.
+    proc: Path
+    start: int
+    cmdline: bytes
+
+    def unchanged(self) -> None:
+        if (
+            _proc_start(self.proc) != self.start
+            or self.proc.joinpath("comm").read_text().strip() != "soloist"
+            or self.proc.joinpath("cmdline").read_bytes() != self.cmdline
+            or _proc_start(self.proc) != self.start
+        ):
+            raise ValueError("Soloist process generation changed during status check")
+
+
+def _proc_start(proc: Path) -> int:
+    # /proc/PID/stat field 22; the parenthesized comm may itself contain spaces.
+    prefix, end, tail = proc.joinpath("stat").read_text().rpartition(") ")
+    fields = tail.split()
+    if not end or not prefix.startswith(proc.name + " (") or len(fields) <= 19:
+        raise ValueError("Unverified Soloist process generation")
+    if not fields[19].isascii() or not fields[19].isdecimal():
+        raise ValueError("Unverified Soloist process generation")
+    return int(fields[19])
+
+
+def _binary_info(info: os.stat_result) -> tuple[int, ...]:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o022
+        or not info.st_mode & stat.S_IXUSR
+    ):
+        raise ValueError("Unsafe installed Soloist executable")
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_uid,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _restricted_binary() -> tuple[int, ...]:
+    if SOLOIST_BINARY.resolve(strict=True) != SOLOIST_BINARY:
+        raise ValueError("Noncanonical installed Soloist executable")
+    fd = os.open(SOLOIST_BINARY, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as binary:
+        info = _binary_info(os.fstat(binary.fileno()))
+        if hashlib.file_digest(binary, "sha256").hexdigest() != SOLOIST_RESTRICTED_SHA:
+            raise ValueError("Unrecognized Soloist executable with restricted procfs")
+        if _binary_info(SOLOIST_BINARY.lstat()) != info:
+            raise ValueError("Installed Soloist executable changed during verification")
+    return info
 
 
 def _below(raw: str, root: Path) -> Path:
@@ -342,6 +408,18 @@ def _crash_path(args: list[str], key: str) -> Path:
     if key in args or len(values) != 1:
         raise ValueError("Unverified Soloist crash reporter arguments")
     return _below(values[0], SOLOIST_STORAGE)
+
+
+def _restricted_direct_args(args: list[str]) -> bool:
+    if "--type=crashpad-handler" in args[1:]:
+        # Already checked by soloist_daemons, including exact owner association.
+        return True
+    flags = args[1:]
+    if flags.count("--ws") != 1 or any(
+        arg.startswith(("--ws=", "--data-dir=")) for arg in flags
+    ):
+        return False
+    return flags[flags.index("--ws") + 1 :][:1] == ["127.0.0.1:0"]
 
 
 def soloist_daemons(records: list[list[str]]) -> tuple[tuple[Path, Path], ...]:
@@ -387,33 +465,73 @@ def soloist_daemons(records: list[list[str]]) -> tuple[tuple[Path, Path], ...]:
     return tuple(daemons)
 
 
-def _soloist_processes() -> list[list[str]]:
+def _soloist_processes(
+    proc_root: Path = Path("/proc"),
+) -> tuple[list[list[str]], list[_RestrictedSoloist]]:
     records = []
-    for proc in Path("/proc").glob("[0-9]*/comm"):
+    restricted = []
+    for proc in proc_root.glob("[0-9]*/comm"):
         try:
             if proc.read_text().strip() != "soloist":
                 continue
-            args = (
-                proc.with_name("cmdline").read_bytes().decode().rstrip("\0").split("\0")
-            )
+            cmdline = proc.with_name("cmdline").read_bytes()
+            args = cmdline.decode().rstrip("\0").split("\0")
         except (FileNotFoundError, ProcessLookupError):
             continue
+        if not args[0]:
+            raise ValueError("Unverified live Soloist process executable")
         try:
-            if not args[0] or not proc.with_name("exe").samefile(args[0]):
-                raise ValueError("Unverified live Soloist process executable")
+            executable = proc.with_name("exe").stat()
+        except PermissionError as err:
+            # Only actual kernel EACCES for this proc link, not an inaccessible
+            # argv path, EPERM, a mismatching inode or a missing executable.
+            if err.errno != errno.EACCES or args[0] != str(SOLOIST_BINARY):
+                raise ValueError("Unverified restricted Soloist process") from err
+            process = _RestrictedSoloist(proc.parent, _proc_start(proc.parent), cmdline)
+            process.unchanged()
+            restricted.append(process)
         except (FileNotFoundError, ProcessLookupError) as err:
             if not proc.is_file():
                 continue
             raise ValueError("Unverified live Soloist process executable") from err
+        else:
+            try:
+                matches = os.path.samestat(executable, Path(args[0]).stat())
+            except (FileNotFoundError, ProcessLookupError) as err:
+                if not proc.is_file():
+                    continue
+                raise ValueError("Unverified live Soloist process executable") from err
+            if not matches:
+                raise ValueError("Unverified live Soloist process executable")
         records.append(args)
-    return records
+    return records, restricted
 
 
 def spotify_idle(mac: str) -> None:
     selected = "spotify_connect_" + mac.replace(":", "_")
-    daemons = soloist_daemons(_soloist_processes())
+    records, restricted = _soloist_processes()
+    daemons = soloist_daemons(records)
     if sum(data.parent.name == selected for _, data in daemons) != 1:
         raise ValueError("Direct C3 Soloist state unverified")
+    binary = None
+    if restricted:
+        # All actual Soloist daemons still answer the native read-only status
+        # call for their own exact runtime directory, with no skipped player.
+        if (
+            len({data for _, data in daemons}) != len(daemons)
+            or any(not _restricted_direct_args(args) for args in records)
+            or any(
+                exe != SOLOIST_BINARY
+                or data.name != "soloist-data"
+                or data.parent.parent != SOLOIST_STORAGE
+                or data.resolve(strict=True) != data
+                for exe, data in daemons
+            )
+        ):
+            raise ValueError("Unverified restricted Soloist instance directories")
+        binary = _restricted_binary()
+        for process in restricted:
+            process.unchanged()
     for exe, data in daemons:
         reply = subprocess.run(
             [str(exe), "ctl", "now", "--json", "--data-dir", str(data)],
@@ -429,6 +547,11 @@ def spotify_idle(mac: str) -> None:
             or event.get("status") in ("playing", "buffering")
         ):
             raise ValueError("Spotify Connect still active, including if paused")
+    if restricted:
+        for process in restricted:
+            process.unchanged()
+        if _binary_info(SOLOIST_BINARY.lstat()) != binary:
+            raise ValueError("Installed Soloist executable changed during status check")
 
 
 def remote_main(op: str, mac: str, peer: str, staged: dict[str, bytes] | None) -> int:
