@@ -345,3 +345,27 @@ fn effect_names_match_the_legacy_mqtt_ubus_and_player_interfaces() {
     assert_eq!(Transport::Toggle.local(), "toggle");
     assert_eq!(Transport::Next.local(), "next");
 }
+
+#[test]
+fn ma_panel_preset_is_only_opted_in_confirmed_wifi_slots() {
+    use PanelPresetRoute::{Ignore, Legacy, MusicAssistant};
+    for (slot, slots, owner, source, expected) in [
+        (
+            2,
+            0b0010,
+            true,
+            Some(Source::Wifi),
+            MusicAssistant("button c3_preset_2"),
+        ),
+        (2, 0b0010, true, None, Ignore),
+        (2, 0, true, None, Legacy),
+        (1, 0b0010, true, Some(Source::Wifi), Legacy),
+        (0, 0b1111, true, Some(Source::Wifi), Ignore),
+        (5, 0b1111, true, Some(Source::Wifi), Ignore),
+        (2, 0b0010, false, Some(Source::Wifi), Legacy),
+        (2, 0b0010, true, Some(Source::Bluetooth), Legacy),
+        (2, 0b0010, true, Some(Source::Aux), Legacy),
+    ] {
+        assert_eq!(panel_preset_route(slot, slots, owner, source), expected);
+    }
+}
