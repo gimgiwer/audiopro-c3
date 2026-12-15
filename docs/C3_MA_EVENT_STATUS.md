@@ -24,3 +24,27 @@ MA_PALETTE_FIXTURE=/path/to/stock-site-packages \
 ```
 
 The exact-source replay checks the original Telnet parser, MA event bus, C3 volume-v2 dispatch and canonical MA source metadata with synthetic players and a disposable loopback socket. It does not play audio or measure physical control latency.
+
+## Exact paired rollout and rollback tool
+
+`c3_status_install.py` is a separate transaction for the **deployed palette candidate** (`493d53d`, MA 2.10.16 / aioslimproto 3.2.3) and its existing C3 transport and volume-v2 bytes. It refuses stock instead of silently installing over another baseline. It verifies all companion files and their backups, the original private palette rollback, owner-selected C3 MAC (must equal the exact existing volume target), and its connected IPv4 peer. It does not read or write the optional palette key. No source other than the status helper and the single Squeezelite provider derivative is changed.
+
+Run the read-only gate first, replace the example values with the approved private device identity, and retain the full reported MA container ID. Commands below require the existing trusted SSH aliases. The tool also checks the actual C3 `mcud` process executable and native `-o` mode, board init hash, and event-feed opt-in without printing the environment, names, tracks, addresses or queue content.
+
+```sh
+python3.14 patches/music-assistant/c3_status_install.py --check \
+  --player-mac "$c3_mac" --expect-c3-peer "$c3_peer"
+```
+
+Once an operator explicitly opts in and verifies a quiet window on **all** MA audio, apply the exact staged provider plus helper and audited event-capable Rust ELF as a **local verification input**. The compatible Rust ELF is checked, not uploaded or installed by this script. It is safe to load the server first while the known legacy C3 build remains: the selector is armed, but no feed starts until the matching firmware explicitly subscribes. It is not a live runtime event proof until that firmware is installed with the board-scoped init and returns `ma_status_feed=events`. `waiting` means its opt-in is running but has not accepted an initial snapshot. Ordinary listener configuration and other MA players are unchanged.
+
+```sh
+python3.14 patches/music-assistant/c3_status_install.py --apply \
+  --player-mac "$c3_mac" --expect-c3-peer "$c3_peer" \
+  --expect-container-id "$ma_id" --stage "$verified_status_stage" \
+  --paired-rust "$exact_event_elf" --owner-opt-in --quiet-window-confirmed --restart
+```
+
+`--restart` is optional and is never performed for a no-op. The owner quiet-window flag also covers MA providers that are not visible through LMS. In addition, the tool checks closed C3 PCM, connected LMS renderers stopped/off, and known Soloist sessions released (including no active paused session) before writes and again at restart. It writes the helper first, provider second, and owner selector last under the common venv lock. The private durable backup contains the exact previous **palette provider**, not its original stock or volume-only predecessor. It verifies the same full Docker ID and running generation before one restart; it independently verifies a newer `StartedAt` on the same ID, exact requested disk state, MA HTTP readiness and the recognized C3 peer. It does not trust or parse the restart command's stdout and never retries a restart. No-op `--apply` after separately staging files is not an implicit activation command; arrange a distinct verified quiet restart/reload if needed.
+
+Before rolling back MA while preserving C3 control, **disable C3's event-only opt-in first** using its independent device rollback. It deliberately has no polling fallback. Then in a quiet window use the same common MA/C3 pin arguments with `--rollback --quiet-window-confirmed --restart` (no stage/ELF/opt-in arguments). This removes only the recognized selector and matching helper and restores the exact former MA palette provider. It does not restore stock, weaken volume/transport, or modify the palette credential. Unknown changes are refused. For an interrupted recognized stage, rollback repairs only verified files; helpers-only cleanup does not restart. Never re-run a restart blindly following loss of communication.
