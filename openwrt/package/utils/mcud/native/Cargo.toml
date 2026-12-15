@@ -11,9 +11,13 @@ path = "src/main.rs"
 
 [features]
 openwrt = []
+album-palette = ["dep:hmac", "dep:sha2", "dep:zeroize"]
 
 [dependencies]
 libc = "=0.2.191"
+hmac = { version = "=0.12.1", default-features = false, optional = true }
+sha2 = { version = "=0.10.9", default-features = false, optional = true }
+zeroize = { version = "=1.9.2", default-features = false, optional = true }
 
 [profile.release]
 panic = "abort"

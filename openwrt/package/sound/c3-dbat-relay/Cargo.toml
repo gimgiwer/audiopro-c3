@@ -5,6 +5,9 @@ edition = "2024"
 license-file = "../../../../LICENSE"
 publish = false
 
+[features]
+album-palette = []
+
 [dependencies]
 libc = { version = "=0.2.191", default-features = false }
 

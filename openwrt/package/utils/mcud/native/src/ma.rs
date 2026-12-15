@@ -6,6 +6,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "album-palette")]
+use crate::palette;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_MIN: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(30);
@@ -47,6 +50,12 @@ pub struct MaClient {
     rx: Vec<u8>,
     discard_line: bool,
     tx: VecDeque<u8>,
+    #[cfg(feature = "album-palette")]
+    palette: Option<palette::Client>,
+    // A partial TCP line must finish before normal commands. No complete
+    // palette frame ever occupies the ordinary control queue.
+    #[cfg(feature = "album-palette")]
+    palette_tail: Option<(palette::Line, usize)>,
 }
 
 impl MaClient {
@@ -68,6 +77,10 @@ impl MaClient {
             rx: Vec::new(),
             discard_line: false,
             tx: VecDeque::new(),
+            #[cfg(feature = "album-palette")]
+            palette: None,
+            #[cfg(feature = "album-palette")]
+            palette_tail: None,
         }
     }
 
@@ -77,11 +90,74 @@ impl MaClient {
 
     pub fn poll_events(&self) -> libc::c_short {
         libc::POLLIN
-            | if self.connecting || !self.tx.is_empty() {
+            | if self.connecting || !self.tx.is_empty() || self.has_palette_tail() {
                 libc::POLLOUT
             } else {
                 0
             }
+    }
+
+    fn has_palette_tail(&self) -> bool {
+        #[cfg(feature = "album-palette")]
+        return self.palette_tail.is_some();
+        #[cfg(not(feature = "album-palette"))]
+        false
+    }
+
+    #[cfg(feature = "album-palette")]
+    pub(crate) fn set_palette(&mut self, client: palette::Client) {
+        self.palette = Some(client);
+    }
+
+    #[cfg(feature = "album-palette")]
+    pub(crate) fn revoke_palette(&mut self) {
+        if let Some(client) = &mut self.palette {
+            client.revoke();
+        }
+    }
+
+    #[cfg(feature = "album-palette")]
+    pub(crate) fn take_palette(&mut self) -> Option<palette::Packet> {
+        self.palette.as_mut().and_then(palette::Client::take)
+    }
+
+    #[cfg(feature = "album-palette")]
+    pub(crate) fn palette_tick(&mut self, eligible: bool, now: Instant) {
+        let connected = eligible && self.connected();
+        let available = self.tx.is_empty() && self.palette_tail.is_none();
+        let player = if connected {
+            self.player.as_deref()
+        } else {
+            None
+        };
+        if let Some(line) = self
+            .palette
+            .as_mut()
+            .and_then(|client| client.tick(now, player, available))
+        {
+            self.send_palette(line);
+        }
+    }
+
+    #[cfg(feature = "album-palette")]
+    fn send_palette(&mut self, line: palette::Line) {
+        if self.connected()
+            && self.tx.is_empty()
+            && self.palette_tail.is_none()
+            && let Some(mut stream) = self.stream.as_ref()
+            && let Ok(n) = stream.write(line.bytes())
+            && n != 0
+        {
+            if n < line.bytes().len() {
+                self.palette_tail = Some((line, n));
+            }
+            return;
+        }
+        // A blocked or failed cosmetic write never invokes the normal
+        // transmit queue overflow/disconnect policy.
+        if let Some(client) = &mut self.palette {
+            client.failed_send();
+        }
     }
 
     pub fn connected(&self) -> bool {
@@ -241,6 +317,18 @@ impl MaClient {
                 if byte == b'\n' {
                     if !self.discard_line && !self.rx.is_empty() {
                         let line = std::mem::take(&mut self.rx);
+                        #[cfg(feature = "album-palette")]
+                        if palette::Client::is_reply(&line) {
+                            if let Some(reply) =
+                                self.palette.as_mut().and_then(|p| p.receive(now, &line))
+                            {
+                                self.send_palette(reply);
+                            }
+                            self.rx = line;
+                            self.rx.clear();
+                            self.discard_line = false;
+                            continue;
+                        }
                         if let Some(status) = self.parse(&line, local) {
                             statuses.push(status);
                         }
@@ -269,6 +357,11 @@ impl MaClient {
         self.rx.clear();
         self.discard_line = false;
         self.tx.clear();
+        #[cfg(feature = "album-palette")]
+        {
+            self.palette_tail = None;
+            self.revoke_palette();
+        }
         self.next_retry = now + self.retry;
         self.retry = (self.retry * 2).min(RETRY_MAX);
     }
@@ -291,6 +384,21 @@ impl MaClient {
 
     fn flush(&mut self) -> io::Result<()> {
         let mut stream = self.stream.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        #[cfg(feature = "album-palette")]
+        while let Some((line, offset)) = &mut self.palette_tail {
+            match stream.write(&line.bytes()[*offset..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    *offset += n;
+                    if *offset == line.bytes().len() {
+                        self.palette_tail = None;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
         while !self.tx.is_empty() {
             let (chunk, _) = self.tx.as_slices();
             match stream.write(chunk) {
@@ -485,6 +593,68 @@ fn bounded(value: &str, bytes: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "album-palette")]
+    #[test]
+    fn partial_cosmetic_line_finishes_before_ordinary_control() {
+        use std::net::{TcpListener, TcpStream};
+        let now = Instant::now();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut client = MaClient::new(String::new(), 9090, true);
+        client.stream = Some(stream);
+        client.player = Some("02:00:00:00:00:42".into());
+        let mut palette = crate::palette::fixture(now);
+        let line = palette.tick(now, Some("02:00:00:00:00:42"), true).unwrap();
+        // Simulate the short first write; only that already committed line
+        // has a continuation. Ordinary commands do not concatenate to it.
+        let end = 7;
+        client
+            .stream
+            .as_mut()
+            .unwrap()
+            .write_all(&line.bytes()[..end])
+            .unwrap();
+        client.palette_tail = Some((line, end));
+        client.send_at("button pause", now).unwrap();
+        let expected = [line.bytes(), b"02:00:00:00:00:42 button pause\n"].concat();
+        let mut out = vec![0; expected.len()];
+        peer.read_exact(&mut out).unwrap();
+        assert_eq!(out, expected);
+        assert!(client.palette_tail.is_none());
+        assert!(client.connected());
+    }
+
+    #[cfg(feature = "album-palette")]
+    #[test]
+    fn cosmetic_poll_does_not_consume_or_abort_full_normal_queue() {
+        use std::net::{TcpListener, TcpStream};
+        let now = Instant::now();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut client = MaClient::new(String::new(), 9090, true);
+        client.stream = Some(stream);
+        client.player = Some("02:00:00:00:00:42".into());
+        client.set_palette(crate::palette::fixture(now));
+        client.tx.resize(TX_LIMIT, b'n');
+        client.palette_tick(true, now);
+        assert!(client.connected());
+        assert_eq!(client.tx.len(), TX_LIMIT);
+        assert!(client.tx.iter().all(|&b| b == b'n'));
+        assert!(client.palette_tail.is_none());
+        let mut buf = [0; 128];
+        assert_eq!(
+            peer.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(client.take_palette().is_none());
+    }
+
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
