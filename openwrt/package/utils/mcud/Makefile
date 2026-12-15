@@ -35,6 +35,8 @@ endif
 
 ifneq ($(strip $(MCUD_NATIVE_BIN)),)
 # The native candidate must pass tools/test_mcud_parity.sh before packaging.
+# Preserve the already stripped, tested native ELF through IPK packaging.
+RSTRIP := :
 define Build/Compile
 	$(INSTALL_BIN) "$(MCUD_NATIVE_BIN)" $(PKG_BUILD_DIR)/mcud
 endef
