@@ -185,6 +185,19 @@ end
 
 local SEC_HEADERS = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob: http: https:;\r\n"
 
+local function socket_ipv4(addr)
+    if type(addr) ~= "string" then return "" end
+    return string.match(addr, "^::ffff:(.+)$") or addr
+end
+
+local function is_setup_connection(env)
+    -- uhttpd supplies these from the socket, not Host or forwarding headers.
+    if socket_ipv4(env.SERVER_ADDR) ~= "10.10.10.254" then return false end
+    local host = tonumber(string.match(socket_ipv4(env.REMOTE_ADDR), "^10%.10%.10%.(%d+)$"))
+    return host ~= nil and host >= 1 and host <= 253
+        and uci_get_val("wireless", "ap_iface", "disabled", "1") == "0"
+end
+
 local function daemon_pid(name)
     local f = io.popen("pidof " .. name .. " 2>/dev/null", "r")
     if not f then return 0 end
@@ -248,6 +261,13 @@ end
 
 -- Entrypoint for uhttpd-mod-lua
 function handle_request(env)
+    local auth_enabled = uci_get_val("mcud", "main", "auth_enabled", "0") == "1"
+    if not is_setup_connection(env) and (not auth_enabled or env.HTTPS ~= "on") then
+        uhttpd.send("Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n" .. SEC_HEADERS .. "\r\n")
+        uhttpd.send('{"status":"error","code":403,"message":"Use the setup network or authenticated HTTPS"}')
+        return
+    end
+
     local method = env.REQUEST_METHOD or "GET"
     local query_string = env.QUERY_STRING or ""
     
@@ -270,7 +290,6 @@ function handle_request(env)
     end
 
     -- Authentication Configuration
-    local auth_enabled = uci_get_val("mcud", "main", "auth_enabled", "0") == "1"
     local session_ttl = tonumber(uci_get_val("mcud", "main", "session_ttl", "604800")) or 604800
 
     -- Validate session token
