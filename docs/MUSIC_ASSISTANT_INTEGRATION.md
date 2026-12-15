@@ -1,6 +1,26 @@
 # Music Assistant & Spotify Connect Integration
 
-This document describes how Audio Pro C3 connects to Music Assistant, how the Slimproto / LMS CLI audio and control path works, and how to configure Spotify Connect for bit-perfect unity-gain playback with synchronized volume controls.
+The C3 plays audio over Slimproto. Its panel sends transport commands over the LMS CLI. Spotify Connect owns its playback session, so pausing only the local renderer does not pause Spotify.
+
+## Restore the panel buttons
+
+Music Assistant 2.10.16 with aioslimproto 3.2.3 forwards unhandled CLI buttons to Squeezelite. The stock handler ignores play and pause. It checks for a local queue before handling track changes. The C3 patch routes those five commands to the player controller before that check, only for `02:22:6c:b8:85:ac`.
+
+From the repository root, run `patches/music-assistant/c3_transport.sh --check`. The default SSH alias is `ha`; override it with `HA_HOST`. A patched file returns 0, the known stock file returns 1, and an unknown build or changed file returns 2. The check reads files on disk, not the running process.
+
+- When playback is idle, `patches/music-assistant/c3_transport.sh --apply --restart` backs up the stock player module, replaces it and restarts only the Music Assistant container. This interrupts all MA clients.
+- To restore the original module, run `patches/music-assistant/c3_transport.sh --rollback --restart`.
+- After an add-on update or container recreation, run the check again. The patch and backup live in that container. Review a new release before changing the version or hash checks.
+
+Do not combine this with the older `apply_ma_patches.sh` bundle. That also changes volume and buffering for other players. Do not mirror button events in a Home Assistant automation: a second toggle can undo the first.
+
+## Match the Home Assistant child
+
+Use the enabled Music Assistant entity for the speaker, not the universal card or an old disabled entity. For a different child ID, run `homeassistant/render_c3.sh media_player.your_child > /path/to/staging/audiopro_c3.yaml`. Compare that file with the installed package before replacing it. Run the HA configuration check before `universal.reload`. The MQTT volume and mute controls still require an active broker connection.
+
+## Check the audio source
+
+The Music Assistant Spotify Connect provider defaults to requesting Lossless in 2.10.16. That setting is a quality ceiling. The decoded PCM format does not identify the bitrate or codec Spotify supplied for a track. Check the active device and track in Spotify. Volume processing, EQ and resampling can change samples even with a lossless source.
 
 ---
 
