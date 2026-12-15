@@ -16,7 +16,7 @@ Do not combine this with the older `apply_ma_patches.sh` bundle. That also chang
 
 ## Match the Home Assistant child
 
-Use the enabled Music Assistant entity for the speaker, not the universal card or an old disabled entity. For a different child ID, run `homeassistant/render_c3.sh media_player.your_child > /path/to/staging/audiopro_c3.yaml`. Compare that file with the installed package before replacing it. Run the HA configuration check before `universal.reload`. The volume slider uses the MA child when hardware volume is unavailable over MQTT. Hardware mute, source status, and power-off still rely on MQTT. Reload `template` as well as `universal` when updating the volume sensor.
+Use the native [Music Assistant integration](https://www.home-assistant.io/integrations/music_assistant/) and its Squeezelite player entity by default. This needs no MQTT broker for playback or volume. The legacy universal package is optional and is only useful for installations that have separate hardware telemetry. Use the enabled Music Assistant entity for the speaker, not the universal card or an old disabled entity. For a different child ID, run `homeassistant/render_c3.sh media_player.your_child > /path/to/staging/audiopro_c3.yaml`. Compare that file with the installed package before replacing it. Run the HA configuration check before `universal.reload`. The volume slider uses the MA child when hardware volume is unavailable over MQTT. Hardware mute, source status, and power-off still rely on MQTT. Reload `template` as well as `universal` when updating the volume sensor.
 
 ## Check the audio source
 
