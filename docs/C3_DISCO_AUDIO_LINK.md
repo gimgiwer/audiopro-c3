@@ -4,7 +4,7 @@ The link sends timing and coarse energy, not audio. An opt-in ALSA tap observes 
 
 ## Stream contract
 
-- Use DBAT v1 on the disco ball's existing UDP port 5569. Send only the LED sync flag with the band levels, onset and sequence. Do not send motor flags, raw PCM, track identity, or credentials. Start at no more than 50 updates/s (600 bytes/s payload). A local relay owns the outgoing sequence so it needn't reset when a player reopens ALSA.
+- Use the optional `c3-dbat-relay` package with `c3tap` on the C3 and DBAT v1 port 5569 on the ball. The package is discoverable in the build tree but not selected by default; its UCI service starts disabled. The relay forwards only when mcud reports Wi-Fi as the output source. Send only the LED sync flag with the band levels, onset and sequence. Do not send motor flags, raw PCM, track identity, or credentials. Start at no more than 50 updates/s (600 bytes/s payload). A local relay owns the outgoing sequence so it needn't reset when a player reopens ALSA.
 - The C3 and ball communicate directly on the LAN. Do not create another player or sync group in Music Assistant. HA may select an explicit DBAT scene, but it does not relay audio or drive the motor for that scene. Keep E1.31 available for existing separate effects.
 - Monotonic time drives the vector cadence and expiry. PVE NTP is useful for diagnostic timestamps, not for clocking audio or starting the motor.
 
