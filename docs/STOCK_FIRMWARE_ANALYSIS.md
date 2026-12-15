@@ -1,6 +1,26 @@
 # Audio Pro Addon C3 (Linkplay A28 V01) Stock Firmware Architecture & Hardware Analysis
 
-Deep technical breakdown of the factory firmware captured from a running Audio Pro Addon C3 speaker via Telnet and hardware inspection.
+Static analysis of the Audio Pro Addon C3's factory firmware and historical
+runtime observations. Linkplay userspace supports multiple OEM designs:
+a handler in a shared binary is not proof of the C3 board wiring.
+
+## Baselines
+
+- The [public 2021 release asset](https://github.com/gimgiwer/audiopro-c3/releases/tag/v4.2.337151-root)
+  named `a28audiopro_20211130_stock_unmodified_uImage.bin` (4.2.337151) has SHA-256
+  `11cd1ba64d0dacd77c73056f54aefcf1de1c421f2bfc0a279546a0b99936a337`.
+  Its SquashFS starts at byte 1798914 (0x1b7302). Use this asset, not the separately
+  named modified image, to reproduce the 2021 static analysis below.
+- The separate 16 MiB board dump contains **2016** SquashFS filesystems at
+  0x16517d (rescue) and 0x36517d (primary). It is device-specific and not a
+  distributable firmware image. The primary `mv_ioguard` starts with SHA-256
+  `de0ddc18`, not the 2021 `331092f4`. Do not mix addresses across builds.
+- The [Audio Pro manual](https://fccid.io/document/3681642) establishes the
+  user-facing behavior. The [manufacturer's internal photos](https://fccid.io/2AGNC-C3/Internal-Photos/Internal-photos-3681636)
+  provide a board reference, not a netlist.
+
+The read-only inputs are suitable for comparing functionality. None of these
+observations verifies a physical recovery procedure or authorizes flashing.
 
 ---
 
@@ -30,7 +50,10 @@ Deep technical breakdown of the factory firmware captured from a running Audio P
   ```
 * **Key Takeaway for OpenWrt Porting:**
   - There is **no external I2C audio codec chip** connected directly to ALSA (in stock it is `noop`, in OpenWrt 5.15 it maps to `linux,spdif-dit` / `CONFIG_SND_SOC_SPDIF=y` with `simple-audio-card`).
-  - The I2S digital audio stream flows directly from the MT7628 SoC into the TAS57xx / DSP power amplifier.
+  - The configured Linux playback path is MT76x8 I²S TX to a
+    PCM5102A-compatible DAC. The historical claim of a Linux-controlled
+    TAS57xx on this path is not supported by the observed card/bus or by
+    the current DTS. This does not identify all chips on the main board.
   - The SoC DMA controller (`CONFIG_DMA_RALINK=y` / `Ralink_DMA` on IRQ 7) is mandatory for continuous I2S streaming without dropouts.
 
 ---
@@ -86,7 +109,7 @@ If the app is not up yet it falls back to `key_id_press:mode` on
 `JENSEN_31324`, `KS_31330`, `TIBO_31322/3`) remap code `016` to a different event;
 the C3 is not one of them.
 
-### 2.2 Line-in audio is an I2S loopback, not a mux
+### 2.2 Linkplay loopback support is not proof of line-in wiring
 
 `MCU+BYP+nnn` → event 64 → `Function_I2SBypassMode` (`0x004076c0`) writes
 `i2sbypasson` (`001`/`002`) or `i2sbypassoff` (`000`) to the same FIFO.
@@ -101,10 +124,11 @@ close(fd);
 
 `/dev/i2s_config` is created by `system/workdir/live.sh:98` as
 `mknod /dev/i2s_config c 221 0`; siblings are `WMUtil_Set_I2SMode` (0x2001/0x2002)
-and `WMUtil_Set_I2SFormat` (0x2006/0x2007). So the analog jack is wired to an I2S
-receiver and the vendor driver simply loops RX back into TX in hardware — no GPIO,
-no relay, no mux string exists anywhere in `a01controller`. There is a software
-capture→playback thread as fallback, which is what
+and `WMUtil_Set_I2SFormat` (0x2006/0x2007). This proves the Linkplay
+software can ask for RX→TX hardware loopback; it does not prove that the C3
+routes its AUX jack or Bluetooth receiver to the Linkplay SDI pin. Source
+handling via `PLM` is control, not a PCM path. There is also code for a software
+capture→playback thread, which is what
 `!!!Exception: line-in mode is playing, not i2sbypass, but thread has quit` refers
 to.
 
@@ -128,12 +152,20 @@ Measured on the running board:
 So the switch does what it says and the bit survives a stream start. What it does
 not answer is whether the jack is wired to anything: with `RX_EN` on, `INT_STATUS`
 stays `0`, `FF_STATUS` stays `00001003` and `RREG` reads `0` — which is equally
-what a bypass that never touches the RX FIFO would look like. Only a cable in the
-jack and a listen can settle that.
+what a bypass that never touches the RX FIFO would look like. The historical
+stock snapshot registered one capture PCM; current OpenWrt exposes playback
+only. A working stock input, or a registered capture PCM with no signal test,
+does not establish a capture path. Proving one requires board-level tracing or
+a known input signal observed at the Linkplay RX pin / captured as PCM. Until
+then, no AUX/Bluetooth audio is promised to the light analyzer.
 
 ---
 
-## 3. Flash Memory Layout (16MB SPI NOR Flash, `/proc/mtd`)
+## 3. Historical stock runtime layout (16 MiB SPI NOR, `/proc/mtd`)
+
+This table is the **2021 runtime layout**, not the partition contents of the
+2016 dump above. In particular, the dynamic Kernel/RootFS split and the
+end of the firmware partition differ between captures.
 
 | Partition | Offset | Size | Purpose |
 | :--- | :--- | :--- | :--- |
