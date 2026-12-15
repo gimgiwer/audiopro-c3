@@ -41,6 +41,11 @@ ORIGINAL = "provider-with-status.py"
 ENROLLMENT = "owned-pair.sha256"
 PAIR = c3_palette_lms.PAIR_NAME
 OPERATIONS = ("check", "apply", "rollback", "revoke-enrollment")
+VERSION_LINE = b"MA 2.10.16, aioslimproto 3.2.3\n"
+RECEIPT = re.compile(
+    re.escape(VERSION_LINE)
+    + rb"C3 palette push disk: (events|push|partial); changed=([01]); reload=([01]); paired=([01])\n"
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -539,10 +544,9 @@ def main() -> int:
                 "MA changed while checking the live C3 event-status peer"
             )
         result = remote(args.action, bundle, record)
-        match = re.fullmatch(
-            rb"C3 palette push disk: (events|push|partial); changed=([01]); reload=([01]); paired=([01])\n",
-            result.stdout,
-        )
+        # installed_package_root verifies these versions and writes its exact
+        # version line before action_at prints the disk receipt.
+        match = RECEIPT.fullmatch(result.stdout)
         if match is not None:
             print(result.stdout.decode("ascii"), end="")
         if result.returncode:
@@ -557,6 +561,8 @@ def main() -> int:
             raise ValueError("Exact stage receipt unrecognized; no restart")
         want = b"push" if args.action == "apply" else b"events"
         if args.action == "check":
+            if match.group(2, 3) != (b"0", b"0"):
+                raise ValueError("Read-only disk receipt claimed a mutation")
             return 0
         if args.action == "revoke-enrollment":
             if match[1] != b"push" or match[3] != b"0":
