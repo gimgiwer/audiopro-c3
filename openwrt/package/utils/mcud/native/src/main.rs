@@ -23,7 +23,9 @@ mod source_lease;
 mod ubus;
 
 fn main() -> std::process::ExitCode {
-    let result = config::Config::parse(std::env::args_os().skip(1)).and_then(run);
+    let result = config::Config::parse(std::env::args_os().skip(1)).and_then(|cfg| {
+        run(cfg.with_ma_panel_presets(std::env::var_os("MCUD_MA_PANEL_PRESETS").as_deref()))
+    });
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {

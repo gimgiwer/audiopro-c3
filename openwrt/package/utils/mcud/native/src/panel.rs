@@ -44,6 +44,44 @@ impl Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelPresetRoute {
+    Legacy,
+    Ignore,
+    MusicAssistant(&'static str),
+}
+
+/// An enabled Wi-Fi slot is exclusive. Never fall back on MA errors.
+pub(crate) fn panel_preset_route(
+    slot: u8,
+    enabled_slots: u8,
+    ma_owns: bool,
+    confirmed_source: Option<Source>,
+) -> PanelPresetRoute {
+    use PanelPresetRoute::{Ignore, Legacy, MusicAssistant};
+
+    const BUTTONS: [&str; 4] = [
+        "button c3_preset_1",
+        "button c3_preset_2",
+        "button c3_preset_3",
+        "button c3_preset_4",
+    ];
+    let Some(index) = slot.checked_sub(1).map(usize::from) else {
+        return Ignore;
+    };
+    let Some(button) = BUTTONS.get(index) else {
+        return Ignore;
+    };
+    if !ma_owns || enabled_slots & (1 << index) == 0 {
+        return Legacy;
+    }
+    match confirmed_source {
+        Some(Source::Wifi) => MusicAssistant(button),
+        Some(Source::Bluetooth | Source::Aux) => Legacy,
+        None => Ignore,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Button {
     PlayPause,
     Resume,

@@ -51,8 +51,9 @@ start_service() {
     # or to squeezelite's server address.
     [ -z "$ma_host" ] && ma_host="$mqtt_host"
     [ -z "$ma_host" ] && ma_host="$(uci -q get squeezelite.options.server_addr)"
-    local prof_mode
+    local prof_mode ma_panel_presets
     prof_mode="$(uci -q get profile.main.mode)"
+    config_get ma_panel_presets main ma_panel_presets ""
     if [ "$prof_mode" != "standalone" ] && [ -n "$ma_host" ]; then
         args="$args -A $ma_host -Q $ma_port -G $ma_step"
     fi
@@ -62,6 +63,10 @@ start_service() {
 
     procd_open_instance
     procd_set_param command "$PROG" $args
+    # Rust-only and enabled only in this profile. C ignores this environment setting.
+    if [ "$prof_mode" = "smarthome" ] && [ -n "$ma_panel_presets" ]; then
+        procd_set_param env "MCUD_MA_PANEL_PRESETS=$ma_panel_presets"
+    fi
     procd_set_param respawn 3600 5 0
     procd_set_param stdout 1
     procd_set_param stderr 1
