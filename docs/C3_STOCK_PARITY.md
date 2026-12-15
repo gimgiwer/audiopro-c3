@@ -24,3 +24,20 @@ For hardware comparison, capture only normal serial exchanges passively, with
 no active UART probe or replay. Record firmware version, button, source, short
 vs. long press, signals observed and expected action. Test with a dialed-down
 output; for light-only validation the disco motor must be physically isolated.
+
+## Native preset RPC
+
+In the MA-owned profile, `mcud trigger_preset` accepts only an opted-in
+slot (the same `ma_panel_presets` setting as the physical buttons), a current
+MCU-confirmed Wi-Fi source, and a connected MA CLI with the player resolved.
+It sends exactly `button c3_preset_N` once to that player. It does not wake
+playback, invoke a local preset, publish a preset MQTT event, or retry after
+reconnection. The MA provider still decides whether it may recall the preset.
+
+Success replies identify the slot and route and report `submitted: true`.
+This means accepted by the current local transport, not that MA accepted the
+action or that playback started. An unavailable transport returns Not found;
+unconfigured slots or the wrong/unconfirmed source return Not supported,
+and malformed slot arguments return Invalid argument. Local shell submission
+remains available to this RPC only when started in explicit standalone mode.
+These rules leave the physical preset and AUX/Bluetooth behavior unchanged.

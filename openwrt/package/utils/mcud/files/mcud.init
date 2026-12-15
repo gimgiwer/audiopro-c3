@@ -66,6 +66,8 @@ start_service() {
     # Rust-only and enabled only in this profile. C ignores this environment setting.
     if [ "$prof_mode" = "smarthome" ] && [ -n "$ma_panel_presets" ]; then
         procd_set_param env "MCUD_MA_PANEL_PRESETS=$ma_panel_presets"
+    elif [ "$prof_mode" = "standalone" ]; then
+        procd_set_param env "MCUD_STANDALONE_PRESET_RPC=1"
     fi
     procd_set_param respawn 3600 5 0
     procd_set_param stdout 1

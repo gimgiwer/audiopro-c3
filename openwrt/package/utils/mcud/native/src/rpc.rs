@@ -1,4 +1,5 @@
 use super::*;
+use crate::panel::rpc_preset_route;
 
 impl Daemon {
     pub(super) fn rpc(
@@ -51,13 +52,42 @@ impl Daemon {
                 self.power_policy(reply);
             }
             (Rpc::Preset, [Arg::Int(n)]) if (1..=4).contains(n) => {
-                self.preset(*n as u8, true);
-                reply.int(c"preset", *n);
+                return self.rpc_preset(*n as u8, reply, now);
             }
             (Rpc::PowerOff, _) => self.poweroff = true,
             (Rpc::Transport, [Arg::Text(cmd)]) => return self.rpc_transport(cmd),
             _ => return ubus::INVALID,
         }
+        ubus::OK
+    }
+
+    fn rpc_preset(&mut self, slot: u8, reply: &mut Reply, now: Instant) -> libc::c_int {
+        let route = rpc_preset_route(
+            slot,
+            self.cfg.ma_panel_presets,
+            self.cfg.ma_owns,
+            self.cfg.standalone_preset_rpc,
+            self.panel.confirmed_source(),
+        );
+        match route {
+            PanelPresetRoute::MusicAssistant(command) => {
+                if !self.submit_ma_preset(command, now) {
+                    return ubus::NOT_FOUND;
+                }
+                reply.text(c"route", "music_assistant");
+                reply.bool(c"submitted", true);
+            }
+            PanelPresetRoute::Legacy => {
+                if !self.preset(slot, false) {
+                    return ubus::NOT_FOUND;
+                }
+                self.button(&format!("preset_{slot}"), true);
+                reply.text(c"route", "standalone");
+                reply.bool(c"submitted", true);
+            }
+            PanelPresetRoute::Ignore => return ubus::NOT_SUPPORTED,
+        }
+        reply.int(c"preset", i32::from(slot));
         ubus::OK
     }
 
