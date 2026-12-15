@@ -416,12 +416,6 @@ impl Panel {
     }
 
     fn hold_preset(preset: i32, out: &mut Vec<Action>) {
-        const OK: [&[u8]; 4] = [
-            b"AXX+PRE+OK1\n",
-            b"AXX+PRE+OK2\n",
-            b"AXX+PRE+OK3\n",
-            b"AXX+PRE+OK4\n",
-        ];
         const FAIL: [&[u8]; 10] = [
             b"AXX+PRE+FF0\n",
             b"AXX+PRE+FF1\n",
@@ -440,10 +434,10 @@ impl Panel {
         };
         if (1..=4).contains(&preset) {
             out.push(Action::Button(Button::PresetHold(preset as u8)));
-            out.push(Action::Tx(OK[preset - 1]));
-        } else {
-            out.push(Action::Tx(FAIL[preset % 10]));
         }
+        // Stock acknowledges a completed save, not receipt of the hold. We
+        // only notify listeners and don't have a confirmed save to report.
+        out.push(Action::Tx(FAIL[preset % 10]));
     }
 
     fn charge(&mut self, on: bool, out: &mut Vec<Action>) {
