@@ -134,6 +134,20 @@ impl Ingress {
         }
         Some(ingress)
     }
+
+    fn preview_receipt(&self, name: &CStr) {
+        // SAFETY: fixed filename under the private directory we opened and locked.
+        // An empty marker carries no media or network data; never follow links.
+        let result = unsafe {
+            libc::openat(
+                self.dir.0,
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        let _owned = Fd::new(result);
+    }
 }
 
 impl Drop for Ingress {
@@ -299,7 +313,10 @@ fn track_generation(
     current.is_some()
 }
 
-fn run(input: &Ingress, udp: &Fd) -> Option<()> {
+fn run(input: &Ingress, udp: &Fd, preview: bool) -> Option<()> {
+    let mut audio_receipt = preview;
+    #[cfg(feature = "album-palette")]
+    let mut color_receipt = preview;
     let mut relay = Relay::default();
     #[cfg(feature = "album-palette")]
     let mut palette = crate::palette::Palette::default();
@@ -364,6 +381,10 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
                 return false;
             }
             let sent = send(udp, frame);
+            if sent && audio_receipt && frame[6..10].iter().any(|&v| v != 0) {
+                audio_receipt = false;
+                input.preview_receipt(c".preview-audio");
+            }
             #[cfg(feature = "album-palette")]
             if sent {
                 palette.audio_forwarded(now);
@@ -375,7 +396,14 @@ fn run(input: &Ingress, udp: &Fd) -> Option<()> {
             && track_generation(&mut palette, &mut source, wifi_source())
             && track_generation(&mut palette, &mut key, palette_key())
         {
-            palette.forward(now, |frame| send(udp, frame));
+            palette.forward(now, |frame| {
+                let sent = send(udp, frame);
+                if sent && color_receipt && frame[6] == 3 {
+                    color_receipt = false;
+                    input.preview_receipt(c".preview-color");
+                }
+                sent
+            });
         }
     }
     Some(())
@@ -393,15 +421,24 @@ fn fail(msg: &[u8]) -> c_int {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
-    if !(2..=3).contains(&argc) {
-        return fail(b"Usage: c3-dbat-relay LOCAL_IPV4 [PORT]\n");
+    if !(2..=4).contains(&argc) {
+        return fail(b"Usage: c3-dbat-relay LOCAL_IPV4 [PORT [--preview-receipt]]\n");
     }
+    let preview = if argc == 4 {
+        // SAFETY: bounded argc and a literal option; no user-controlled file path.
+        if unsafe { CStr::from_ptr(*argv.add(3)) } != c"--preview-receipt" {
+            return fail(b"c3-dbat-relay: unsupported preview option\n");
+        }
+        true
+    } else {
+        false
+    };
     // SAFETY: libc passes a C argv array of argc entries.
     let ip = unsafe { CStr::from_ptr(*argv.add(1)) };
     let Some(ip) = local_ipv4(ip.to_bytes()) else {
         return fail(b"c3-dbat-relay: expected a numeric local IPv4 address\n");
     };
-    let port = if argc == 3 {
+    let port = if argc >= 3 {
         // SAFETY: a third argument is present.
         let port_arg = unsafe { CStr::from_ptr(*argv.add(2)) };
         let Some(port) = port(port_arg.to_bytes()) else {
@@ -431,7 +468,7 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     if wifi_source().is_none() {
         note(b"c3-dbat-relay: no confirmed Wi-Fi from Rust mcud; output gated\n");
     }
-    if run(&input, &udp).is_some() {
+    if run(&input, &udp, preview).is_some() {
         0
     } else {
         fail(b"c3-dbat-relay: input loop failed\n")
