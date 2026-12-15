@@ -21,6 +21,7 @@ pub(crate) struct Config {
     pub ma_step: i32,
     pub ma_owns: bool,
     pub ma_panel_presets: u8,
+    pub standalone_preset_rpc: bool,
 }
 
 impl Default for Config {
@@ -45,6 +46,7 @@ impl Default for Config {
             ma_step: 5,
             ma_owns: false,
             ma_panel_presets: 0,
+            standalone_preset_rpc: false,
         }
     }
 }
@@ -59,6 +61,11 @@ impl Config {
                 0
             });
         }
+        self
+    }
+
+    pub fn with_standalone_preset_rpc(mut self, setting: Option<&std::ffi::OsStr>) -> Self {
+        self.standalone_preset_rpc = !self.ma_owns && setting.is_some_and(|s| s == "1");
         self
     }
 
@@ -151,6 +158,32 @@ mod tests {
         for invalid in ["0", "05", "1,", "1, 2", "1,5", "1,button play"] {
             assert_eq!(mask(invalid), 0);
         }
+    }
+
+    #[test]
+    fn standalone_preset_rpc_requires_an_explicit_profile_flag() {
+        use std::ffi::OsStr;
+        let opt_in = Some(OsStr::new("1"));
+        assert!(!Config::default().standalone_preset_rpc);
+        assert!(
+            Config::default()
+                .with_standalone_preset_rpc(opt_in)
+                .standalone_preset_rpc
+        );
+        assert!(
+            !Config::default()
+                .with_standalone_preset_rpc(Some(OsStr::new("true")))
+                .standalone_preset_rpc
+        );
+        let owns = Config {
+            ma_owns: true,
+            ..Config::default()
+        };
+        assert!(
+            !owns
+                .with_standalone_preset_rpc(opt_in)
+                .standalone_preset_rpc
+        );
     }
 
     #[test]
