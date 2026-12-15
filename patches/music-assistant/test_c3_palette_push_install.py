@@ -137,6 +137,25 @@ def test_foreign_key_is_never_replaced_or_revoked(ready):
     )
 
 
+@pytest.mark.parametrize("already_absent", (False, True))
+def test_withdraw_enrollment_without_restart_or_music_gate(ready, already_absent):
+    f = ready
+    pair = f.data / install.PAIR
+    assert action(f, "apply", f.record) == 0
+    if already_absent:
+        pair.unlink()
+    before = f.provider.stat().st_ino
+    assert (
+        action(
+            f, "revoke-enrollment", gate=lambda: pytest.fail("must not query playback")
+        )
+        == 0
+    )
+    state = install.disk(f.root, f.data, f.mac)
+    assert state.kind == "push" and not state.paired and state.enrollment is None
+    assert f.provider.stat().st_ino == before and not pair.exists()
+
+
 def test_busy_and_changed_guard_refuses_before_mutation(ready):
     f = ready
 
