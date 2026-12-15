@@ -369,3 +369,35 @@ fn ma_panel_preset_is_only_opted_in_confirmed_wifi_slots() {
         assert_eq!(panel_preset_route(slot, slots, owner, source), expected);
     }
 }
+
+#[test]
+fn preset_rpc_never_uses_physical_legacy_fallback_when_ma_owns() {
+    use PanelPresetRoute::{Ignore, Legacy, MusicAssistant};
+
+    for source in [None, Some(Source::Bluetooth), Some(Source::Aux)] {
+        assert_eq!(rpc_preset_route(2, 0b0010, true, true, source), Ignore);
+    }
+    for (slot, slots) in [(0, 0b1111), (5, 0b1111), (2, 0), (1, 0b0010)] {
+        assert_eq!(
+            rpc_preset_route(slot, slots, true, true, Some(Source::Wifi)),
+            Ignore
+        );
+    }
+    for (slot, command) in [
+        (1, "button c3_preset_1"),
+        (2, "button c3_preset_2"),
+        (3, "button c3_preset_3"),
+        (4, "button c3_preset_4"),
+    ] {
+        assert_eq!(
+            rpc_preset_route(slot, 1 << (slot - 1), true, false, Some(Source::Wifi)),
+            MusicAssistant(command)
+        );
+    }
+    assert_eq!(
+        rpc_preset_route(2, 0b1111, false, false, Some(Source::Wifi)),
+        Ignore
+    );
+    assert_eq!(rpc_preset_route(2, 0, false, true, None), Legacy);
+    assert_eq!(rpc_preset_route(5, 0, false, true, None), Ignore);
+}

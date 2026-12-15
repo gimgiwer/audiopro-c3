@@ -81,6 +81,26 @@ pub(crate) fn panel_preset_route(
     }
 }
 
+/// A remote RPC must never inherit the physical panel's local fallback.
+pub(crate) fn rpc_preset_route(
+    slot: u8,
+    enabled_slots: u8,
+    ma_owns: bool,
+    standalone_preset_rpc: bool,
+    confirmed_source: Option<Source>,
+) -> PanelPresetRoute {
+    if ma_owns {
+        match panel_preset_route(slot, enabled_slots, true, confirmed_source) {
+            route @ PanelPresetRoute::MusicAssistant(_) => route,
+            _ => PanelPresetRoute::Ignore,
+        }
+    } else if standalone_preset_rpc && (1..=4).contains(&slot) {
+        PanelPresetRoute::Legacy
+    } else {
+        PanelPresetRoute::Ignore
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Button {
     PlayPause,
