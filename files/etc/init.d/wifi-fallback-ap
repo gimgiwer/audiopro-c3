@@ -1,4 +1,6 @@
 #!/bin/sh /etc/rc.common
+# Reason: rc.common reads the metadata below; OpenWrt ash supports local.
+# shellcheck shell=busybox disable=SC2034,SC3043
 # Fallback Access Point daemon for Audio Pro C3
 # Activates setup hotspot when neither Ethernet nor Wi-Fi STA connection is available.
 START=99
@@ -11,21 +13,13 @@ GRACE_PERIOD=40
 POLL_INTERVAL=5
 
 is_connected() {
-	# 1. Check physical Ethernet carrier directly from kernel sysfs
-	if [ -f /sys/class/net/eth0/carrier ] && [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = "1" ]; then
-		return 0
-	fi
-
-	# 2. Check Wi-Fi L3 status via netifd wwan interface
-	if ubus call network.interface.wwan status 2>/dev/null | grep -q '"up": true'; then
-		return 0
-	fi
-
-	# 3. Check Wi-Fi L2 link status via Linux nl80211 driver
-	if iw dev phy0-sta0 link 2>/dev/null | grep -q "Connected to"; then
-		return 0
-	fi
-
+	local iface status
+	# Association or carrier alone does not give the speaker a usable address.
+	for iface in wwan lan; do
+		status=$(ubus -t 2 call "network.interface.$iface" status 2>/dev/null) || continue
+		[ "$(jsonfilter -s "$status" -e '@.up')" = true ] || continue
+		[ -n "$(jsonfilter -s "$status" -e '@["ipv4-address"][0].address')" ] && return 0
+	done
 	return 1
 }
 
@@ -38,64 +32,68 @@ uhttpd_disabled_by_profile() {
 	return 1
 }
 
-enable_fallback_ap() {
-	logger -t wifi-fallback-ap "No network connectivity detected (no Ethernet, no Wi-Fi STA). Enabling Fallback AP mode..."
-	
-	# Enable AP interface in wireless config
-	uci -q set wireless.ap_iface.disabled='0'
-	uci -q commit wireless
+start_fallback_services() {
+	/etc/init.d/dnsmasq start >/dev/null 2>&1 &&
+		/etc/init.d/uhttpd start >/dev/null 2>&1
+}
 
-	# Reload wifi to dynamically bring up hostapd on ap_iface
+set_fallback_ap() {
+	if [ "$1" != "$2" ]; then
+		uci -q set wireless.ap_iface.disabled="$2" && uci -q commit wireless || return 1
+	fi
 	wifi reload >/dev/null 2>&1
+}
 
-	# Start DHCP server for 10.10.10.254 subnet
-	/etc/init.d/dnsmasq start >/dev/null 2>&1
-
-	# Start uhttpd for the captive setup portal regardless of profile
-	/etc/init.d/uhttpd start >/dev/null 2>&1
-
+enable_fallback_ap() {
+	set_fallback_ap "$1" 0 && start_fallback_services || return 1
 	logger -t wifi-fallback-ap "Fallback AP 'AudioPro-C3-Setup' active at 10.10.10.254"
 }
 
 disable_fallback_ap() {
-	logger -t wifi-fallback-ap "Network connectivity restored. Disabling Fallback AP mode..."
-
-	# Disable AP interface
-	uci -q set wireless.ap_iface.disabled='1'
-	uci -q commit wireless
-
-	# Reload wifi to tear down AP without disrupting STA
-	wifi reload >/dev/null 2>&1
-
-	# Stop DHCP server and only stop uhttpd when profile keeps it disabled
+	set_fallback_ap "$1" 1 || return 1
 	uhttpd_disabled_by_profile && /etc/init.d/uhttpd stop >/dev/null 2>&1
 	/etc/init.d/dnsmasq stop >/dev/null 2>&1
-
 	logger -t wifi-fallback-ap "Fallback AP disabled. Resumed client STA mode."
 }
 
 monitor() {
 	# Close inherited procd service lock descriptor to prevent flock deadlock on restarts
-	exec 1000>&- 2>/dev/null
+	# Reason: OpenWrt ash supports procd's descriptor 1000.
+	# shellcheck disable=SC3023
+	exec 1000>&-
 
 	# Wait for boot grace period to allow normal STA association and DHCP
 	sleep $GRACE_PERIOD
 
-	local ap_active=0
-	if [ "$(uci -q get wireless.ap_iface.disabled)" != "1" ] || iw dev phy0-ap0 info >/dev/null 2>&1; then
-		ap_active=1
-	fi
-
+	local disabled present portal=0 no_ap_for=$GRACE_PERIOD
 	while true; do
+		# The setup page can turn the AP off before we know the new Wi-Fi works.
+		disabled=$(uci -q get wireless.ap_iface.disabled || true)
+		present=0
+		iw dev phy0-ap0 info >/dev/null 2>&1 && present=1
 		if is_connected; then
-			if [ "$ap_active" -eq 1 ]; then
-				disable_fallback_ap
-				ap_active=0
+			no_ap_for=0
+			portal=0
+			if [ "$disabled" != 1 ] || [ "$present" -eq 1 ]; then
+				disable_fallback_ap "$disabled" || logger -t wifi-fallback-ap "Could not disable the setup AP; will retry"
+			fi
+		elif [ "$disabled" != 1 ] && [ "$present" -eq 1 ]; then
+			no_ap_for=0
+			# The AP may already be up at boot, even with its portal stopped by the profile.
+			if [ "$portal" -eq 0 ] && start_fallback_services; then
+				portal=1
 			fi
 		else
-			if [ "$ap_active" -eq 0 ]; then
-				enable_fallback_ap
-				ap_active=1
+			portal=0
+			if [ "$no_ap_for" -ge "$GRACE_PERIOD" ]; then
+				no_ap_for=0
+				if enable_fallback_ap "$disabled"; then
+					portal=1
+				else
+					logger -t wifi-fallback-ap "Could not enable the setup AP; will retry"
+				fi
+			else
+				no_ap_for=$((no_ap_for + POLL_INTERVAL))
 			fi
 		fi
 		sleep $POLL_INTERVAL
