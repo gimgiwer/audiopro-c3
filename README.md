@@ -268,6 +268,6 @@ FIFO counters never move, and nothing says the carrier board has an ADC on I2S S
 at all. See
 [docs/STOCK_FIRMWARE_ANALYSIS.md](docs/STOCK_FIRMWARE_ANALYSIS.md).
 
-## Licence
+## License
 
-GPL-2.0, matching OpenWrt and the kernel patches. See [LICENSE](LICENSE).
+Original code, scripts, and documentation by the project author are licensed under the GNU General Public License v3.0 or later ([LICENSE](LICENSE)). Alternative or commercial licensing terms are available upon request for portions owned by the project author. Please contact [gimgiwer](https://github.com/gimgiwer). Kernel and OpenWrt patches, device tree sources (`dts/`), and patches against third-party projects (`patches/`) remain under their respective upstream licenses (including `GPL-2.0-only` / `GPL-2.0-or-later` for Linux and OpenWrt components).
