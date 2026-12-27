@@ -61,7 +61,7 @@ service -> softvol (per input) -> softvol "Master" -> dmix -> hw:0,0
   Everything is set by the I2S clock alone. Register-level detail and a live dump:
   [docs/I2S_HARDWARE_REGISTERS.md](docs/I2S_HARDWARE_REGISTERS.md).
 
-## The two kernel patches that matter
+## The kernel patches that matter
 
 `patches/` is the part that makes audio work at all. The device tree alone is not
 enough.
@@ -85,6 +85,11 @@ family, plus three fixes found on this hardware:
   channel directly.
 * Aborting a channel leaked the driver's in-flight counter. After two aborts the
   tasklet's two-transfer limit stayed blocked and DMA stopped silently.
+
+**`837-drivers-staging-ralink-gdma-period-residue.patch`** — keeps the cyclic
+DMA residue at the period that just completed before notifying ALSA. The old
+order reported the next period during the callback, producing a one-period
+position jump and duplicate or missing PCM period notifications at ring wrap.
 
 ## librespot with a fixed-point decoder
 

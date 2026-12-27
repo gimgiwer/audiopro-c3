@@ -1,0 +1,34 @@
+--- a/drivers/staging/ralink-gdma/ralink-gdma.c
++++ b/drivers/staging/ralink-gdma/ralink-gdma.c
+@@ -433,9 +433,12 @@
+ 	desc = chan->desc;
+ 	if (desc) {
+ 		if (desc->cyclic) {
+-			vchan_cyclic_callback(&desc->vdesc);
+ 			if (chan->next_sg == desc->num_sgs)
+ 				chan->next_sg = 0;
++			/* Use the completed period, not the next DMA launch. */
++			desc->residue = (desc->num_sgs - chan->next_sg) *
++					desc->sg[0].len;
++			vchan_cyclic_callback(&desc->vdesc);
+ 			chan_issued = 1;
+ 		} else {
+ 			desc->residue -= desc->sg[chan->next_sg - 1].len;
+@@ -665,16 +668,7 @@
+ 	spin_lock_irqsave(&chan->vchan.lock, flags);
+ 	desc = chan->desc;
+ 	if (desc && (cookie == desc->vdesc.tx.cookie)) {
+-		/*
+-		 * We never update edesc->residue in the cyclic case, so we
+-		 * can tell the remaining room to the end of the circular
+-		 * buffer.
+-		 */
+-		if (desc->cyclic)
+-			state->residue = desc->residue -
+-				((chan->next_sg - 1) * desc->sg[0].len);
+-		else
+-			state->residue = desc->residue;
++		state->residue = desc->residue;
+ 	} else {
+ 		vdesc = vchan_find_desc(&chan->vchan, cookie);
+ 		if (vdesc)
