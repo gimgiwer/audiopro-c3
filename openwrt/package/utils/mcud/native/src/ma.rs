@@ -635,10 +635,16 @@ impl MaClient {
         match fields.next().as_deref() {
             Some("c3listen1") if matches!(subscription, Subscription::Ack { .. }) => {
                 if fields.next().as_deref() != Some("ok") || fields.next().is_some() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "MA event status not supported",
-                    ));
+                    // Older MA builds answer the probe with the command text instead of
+                    // an acknowledgement. Keep the existing TCP session and fall back
+                    // to the proven one-second status polling path. Disconnecting here
+                    // strands the player in `waiting`, so volume and transport commands
+                    // cannot be sent at all.
+                    self.subscription = None;
+                    self.retry = RETRY_MIN;
+                    self.next_poll = now;
+                    self.send_at(STATUS_QUERY, now)?;
+                    return Ok(None);
                 }
                 self.subscription = Some(Subscription::Initial {
                     until: now + SUBSCRIPTION_TIMEOUT,
@@ -1292,25 +1298,18 @@ mod tests {
     }
 
     #[test]
-    fn event_mode_rejects_an_unpatched_server_without_switching_to_queries() {
+    fn event_mode_falls_back_to_legacy_queries_on_an_unpatched_server() {
         let now = Instant::now();
-        let (mut client, mut peer, reader) = subscribe(now);
+        let (mut client, mut peer, mut reader) = subscribe(now);
         peer.write_all(format!("{ENCODED_PLAYER} c3listen1 %3F\n").as_bytes())
             .unwrap();
-        assert_eq!(
-            client.ready(libc::POLLIN, now).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert!(!client.connected());
-        assert!(client.player_id().is_none());
-        assert!(matches!(
-            client.subscription,
-            Some(Subscription::Discover { tries: 0, .. })
-        ));
-        assert_eq!(client.retry, RETRY_MIN * 2);
-        client.tick(now + Duration::from_secs(1)).unwrap();
-        assert!(client.fd().is_none());
-        drop(reader);
+        assert!(client.ready(libc::POLLIN, now).unwrap().is_empty());
+        assert!(client.connected());
+        assert_eq!(client.player_id(), Some(PLAYER));
+        assert_eq!(client.status_feed(), "legacy");
+        expect_wire(&mut reader, &format!("{PLAYER} status - 1 tags:alKd\n"));
+        client.tick(now + LEGACY_POLL_INTERVAL).unwrap();
+        expect_wire(&mut reader, &format!("{PLAYER} status - 1 tags:alKd\n"));
         drop(peer);
     }
 
