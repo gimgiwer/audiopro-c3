@@ -401,3 +401,35 @@ fn preset_rpc_never_uses_physical_legacy_fallback_when_ma_owns() {
     assert_eq!(rpc_preset_route(2, 0, false, true, None), Legacy);
     assert_eq!(rpc_preset_route(5, 0, false, true, None), Ignore);
 }
+
+#[test]
+fn wifi_playback_wakes_the_mcu_before_signalling_play() {
+    let mut mcu = super::PlaybackMirror::default();
+    assert_eq!(
+        mcu.update(false, true, true),
+        Some(b"AXX+PLY+000\n".as_slice())
+    );
+    assert_eq!(
+        mcu.update(true, true, true),
+        Some(b"AXX+POW+000\nAXX+PLY+001\n".as_slice())
+    );
+    assert_eq!(mcu.update(true, true, true), None);
+    assert_eq!(
+        mcu.update(false, true, true),
+        Some(b"AXX+PLY+000\n".as_slice())
+    );
+}
+
+#[test]
+fn absent_mixer_keeps_play_off_and_non_wifi_start_only_mirrors_play() {
+    let mut mcu = super::PlaybackMirror::default();
+    assert_eq!(
+        mcu.update(true, false, false),
+        Some(b"AXX+PLY+000\n".as_slice())
+    );
+    assert_eq!(mcu.update(true, false, false), None);
+    assert_eq!(
+        mcu.update(true, true, false),
+        Some(b"AXX+PLY+001\n".as_slice())
+    );
+}

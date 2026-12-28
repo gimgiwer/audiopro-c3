@@ -12,7 +12,8 @@ use crate::mixer::Mixer;
 use crate::mqtt::{self, Mqtt};
 use crate::os::{Fifo, Uart, Watchdog};
 use crate::panel::{
-    Action, BatteryAlert, Panel, PanelPresetRoute, Snapshot, Source, Transport, panel_preset_route,
+    Action, BatteryAlert, Panel, PanelPresetRoute, PlaybackMirror, Snapshot, Source, Transport,
+    panel_preset_route,
 };
 use crate::source_lease::SourceLease;
 use crate::ubus::{self, Arg, Reply, Rpc, Ubus};
@@ -41,22 +42,6 @@ enum Input {
     Mqtt,
     Mixer,
     Ubus,
-}
-
-#[derive(Default)]
-struct PlaybackMirror(Option<bool>);
-
-impl PlaybackMirror {
-    fn update(&mut self, playing: bool, mixer_ready: bool) -> Option<&'static [u8]> {
-        let wire = playing && mixer_ready;
-        if self.0.replace(wire) == Some(wire) {
-            None
-        } else if wire {
-            Some(b"AXX+PLY+001\n")
-        } else {
-            Some(b"AXX+PLY+000\n")
-        }
-    }
 }
 
 enum Event {
@@ -289,7 +274,7 @@ impl Daemon {
         } else {
             b"AXX+MUT+000\n"
         });
-        self.sync_playback_to_mcu(self.mixer.is_some());
+        self.sync_playback_to_mcu(self.mixer.is_some(), false);
         self.sync_volume(Instant::now());
         self.tx(b"AXX+MCU+VER\nAXX+BAT+GET\nAXX+PLM+GET\n");
     }
@@ -841,16 +826,18 @@ impl Daemon {
         }
     }
 
-    fn sync_playback_to_mcu(&mut self, playing: bool) {
+    fn sync_playback_to_mcu(&mut self, playing: bool, wake_wifi: bool) {
         if self.uart.is_some()
-            && let Some(message) = self.playback_mirror.update(playing, self.mixer.is_some())
+            && let Some(message) =
+                self.playback_mirror
+                    .update(playing, self.mixer.is_some(), wake_wifi)
         {
             self.tx(message);
         }
     }
 
     fn set_playing(&mut self, value: bool) {
-        self.sync_playback_to_mcu(value);
+        self.sync_playback_to_mcu(value, self.panel.source == Source::Wifi);
         if self.playing != value {
             self.playing = value;
             self.sensor("playing", if value { "true" } else { "false" });
@@ -1025,7 +1012,7 @@ impl Daemon {
                 Ok(uart) => {
                     self.uart = Some(uart);
                     self.tx(b"AXX+MCU+RDY\nAXX+MCU+VER\nAXX+PLM+GET\n");
-                    self.sync_playback_to_mcu(self.playing);
+                    self.sync_playback_to_mcu(self.playing, self.panel.source == Source::Wifi);
                 }
                 Err(err) => self.serial_error(err),
             }
@@ -1489,23 +1476,4 @@ pub(crate) fn run(config: Config) -> io::Result<()> {
     };
     daemon.shutdown();
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::PlaybackMirror;
-
-    #[test]
-    fn absent_mixer_keeps_play_off_and_recovery_resyncs_wire_state() {
-        let mut mcu = PlaybackMirror::default();
-        assert_eq!(mcu.update(true, false), Some(b"AXX+PLY+000\n".as_slice()));
-        assert_eq!(mcu.update(true, false), None);
-        assert_eq!(mcu.update(true, true), Some(b"AXX+PLY+001\n".as_slice()));
-        assert_eq!(mcu.update(true, true), None);
-        assert_eq!(mcu.update(false, true), Some(b"AXX+PLY+000\n".as_slice()));
-        assert_eq!(
-            PlaybackMirror::default().update(true, true),
-            Some(b"AXX+PLY+001\n".as_slice())
-        );
-    }
 }

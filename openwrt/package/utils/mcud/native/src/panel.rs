@@ -43,6 +43,30 @@ impl Source {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PlaybackMirror(Option<bool>);
+
+impl PlaybackMirror {
+    pub(crate) fn update(
+        &mut self,
+        playing: bool,
+        mixer_ready: bool,
+        wake_wifi: bool,
+    ) -> Option<&'static [u8]> {
+        let wire = playing && mixer_ready;
+        if self.0.replace(wire) == Some(wire) {
+            None
+        } else if wire && wake_wifi {
+            // The amplifier can be in standby while the network player is online.
+            Some(b"AXX+POW+000\nAXX+PLY+001\n")
+        } else if wire {
+            Some(b"AXX+PLY+001\n")
+        } else {
+            Some(b"AXX+PLY+000\n")
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelPresetRoute {
     Legacy,
