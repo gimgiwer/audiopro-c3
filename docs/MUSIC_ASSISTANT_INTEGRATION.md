@@ -2,6 +2,16 @@
 
 The C3 plays audio over Slimproto. Its panel sends transport commands over the LMS CLI. Spotify Connect owns its playback session, so pausing only the local renderer does not pause Spotify.
 
+## Volume on Music Assistant 2.11.2
+
+The [2.11.2 volume patch](../patches/music-assistant/c3_volume_2_11_2.patch) routes C3 LMS volume writes through the player controller and prevents concurrent Spotify and panel updates from taking the volume locks in opposite orders. It also suppresses late Soloist echoes during rapid changes. Substitute the configured C3 Slimproto player ID for the example ID `02:00:00:00:00:57` before applying the patch to an exact 2.11.2 source tree. Use it with `sync_spotify` for direct C3 sessions.
+
+Run the regression tests against an untouched package directory before deploying. Keep the original three patched files and restart Music Assistant once after all replacements have been validated. An add-on update can replace the patch. The guidance below for 2.10.16 uses a separate installer.
+
+```sh
+MA_2112_FIXTURE=/path/to/stock/site-packages python -m pytest -q patches/music-assistant/test_c3_volume_2_11_2.py
+```
+
 ## Restore the panel buttons
 
 Music Assistant 2.10.16 with aioslimproto 3.2.3 forwards unhandled CLI buttons to Squeezelite. The stock handler ignores play and pause. It checks for a local queue before handling track changes. The C3 patch routes those five commands to the player controller before that check, only for `02:00:00:00:00:57`.

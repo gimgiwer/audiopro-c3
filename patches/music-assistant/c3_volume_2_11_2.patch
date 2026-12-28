@@ -1,0 +1,189 @@
+--- a/music_assistant/providers/squeezelite/provider.py
++++ b/music_assistant/providers/squeezelite/provider.py
+@@ -331,6 +331,30 @@
+                 raise NotImplementedError
+             case ("mixer", "volume"):
+                 level = command.args[1] if len(command.args) > 1 else None
++                if (
++                    command.player_id == "02:00:00:00:00:57"
++                    and len(command.args) == 2
++                    and not command.kwargs
++                ):
++                    if isinstance(level, int) and level >= 0:
++                        target = level
++                    elif isinstance(level, int) or (
++                        isinstance(level, str)
++                        and level.startswith("+")
++                        and level[1:].isascii()
++                        and level[1:].isdigit()
++                    ):
++                        base = self.mass.players._volume_nudge_base(player)
++                        if base is None:
++                            raise NotImplementedError
++                        target = base + int(level)
++                    else:
++                        raise NotImplementedError
++                    # Panel commands need the active source's volume callback.
++                    await self.mass.players.cmd_volume_set(
++                        player.player_id, max(0, min(100, target))
++                    )
++                    return
+                 # a device that has its volume on its own protocol tells every change of
+                 # level here: a volume command in answer makes it read the level back,
+                 # which undoes a change made in between
+--- a/music_assistant/providers/spotify_connect/soloist/backend.py
++++ b/music_assistant/providers/spotify_connect/soloist/backend.py
+@@ -169,6 +169,7 @@
+         api_key: str,
+         consent: bool,
+         volume_mode: str = VOLUME_MODE_PLAYER_ONLY,
++        c3_volume_sync: bool = False,
+         crossfade_ms: int = 0,
+         loudness_normalization: bool = True,
+         audio_quality: str = AUDIO_QUALITY_LOSSLESS,
+@@ -242,7 +243,9 @@
+         # supervisor respawns immediately instead of counting a failure
+         self._respawn_requested: bool = False
+         # serializes all volume handling (sink compensation + event forwarding)
++        self._c3_volume_sync = c3_volume_sync
+         self._volume_lock = asyncio.Lock()
++        self._c3_volume_generation = 0
+         # serializes the two-command repeat sequences of concurrent set_repeat calls
+         self._repeat_lock = asyncio.Lock()
+         # last volume reported by the daemon (None until the first event)
+@@ -499,6 +502,9 @@
+         if self._volume_mode == VOLUME_MODE_SYNC_SPOTIFY:
+             # the daemon echoes the change back as a volume_changed event; the
+             # provider's dedupe keeps that echo from bouncing back to the player
++            if self._c3_volume_sync:
++                # Invalidate an older phone event before waiting for its sink update.
++                self._c3_volume_generation += 1
+             async with self._volume_lock:
+                 await self._client.set_volume(volume)
+             return
+@@ -1038,6 +1044,7 @@
+
+         :param volume: The reported volume as a 0-100 percentage.
+         """
++        generation = self._c3_volume_generation
+         async with self._volume_lock:
+             self._spotify_volume = volume
+             if self._volume_mode != VOLUME_MODE_SYNC_SPOTIFY:
+@@ -1080,9 +1087,13 @@
+                     )
+                     await self._recover_sink()
+                     return
+-            await self._event_callback(
+-                self._make_event(BackendEventType.VOLUME, volume=max(0, volume))
+-            )
++            event = self._make_event(BackendEventType.VOLUME, volume=max(0, volume))
++            if not self._c3_volume_sync:
++                await self._event_callback(event)
++                return
++        # MA can hold its player lock while waiting for the backend lock.
++        if generation == self._c3_volume_generation:
++            await self._event_callback(event)
+
+     def _translate_event(self, event: SoloistEvent) -> BackendEvent:
+         """Map a raw soloist event onto the normalized BackendEvent model."""
+--- a/music_assistant/providers/spotify_connect/provider.py
++++ b/music_assistant/providers/spotify_connect/provider.py
+@@ -13,6 +13,7 @@
+ import asyncio
+ import re
+ import time
++from collections import deque
+ from contextlib import suppress
+ from dataclasses import dataclass, field
+ from functools import partial
+@@ -194,6 +195,9 @@
+     pending_release_task: asyncio.Task[None] | None = None
+     last_session_active_time: float = 0
+     last_volume_sent: int | None = None
++    c3_volume_echoes: deque[tuple[int, float]] = field(
++        default_factory=lambda: deque(maxlen=16)
++    )
+     # Last context/track URIs seen on the event stream. Used to take playback
+     # back (make ourselves the active Spotify device) when the user switched
+     # the active device away in the Spotify app and then presses play in MA.
+@@ -653,6 +657,7 @@
+         if daemon.active_session_id == stream_id:
+             daemon.active_session_id = None
+             daemon.in_use_by_player = None
++            daemon.c3_volume_echoes.clear()
+
+     async def resume_after_announcement(self, source_id: str, player_id: str) -> bool:
+         """Resume only a session that still belongs to this player."""
+@@ -958,6 +963,7 @@
+                 api_key=cast("str", self.get_setup_value(CONF_API_KEY) or ""),
+                 consent=bool(self.get_setup_value(CONF_SOLOIST_CONSENT)),
+                 volume_mode=self._resolve_volume_mode(),
++                c3_volume_sync=daemon.player_id == "02:00:00:00:00:57",
+                 crossfade_ms=self._resolve_crossfade_ms(),
+                 loudness_normalization=self._resolve_loudness_normalization(),
+                 audio_quality=self._resolve_audio_quality(),
+@@ -1146,6 +1152,7 @@
+         if daemon.active_session_id and daemon.active_session_id == daemon.stopped_session_id:
+             daemon.active_session_id = None
+             daemon.in_use_by_player = None
++            daemon.c3_volume_echoes.clear()
+
+     def _on_pause_stop_done(self, daemon: _PlayerDaemon, task: asyncio.Task[None]) -> None:
+         """Drop the pause-stop handle once its task finished (unless already replaced)."""
+@@ -1213,6 +1220,7 @@
+         daemon.active_session_id = None
+         if daemon.in_use_by_player == owner_player_id:
+             daemon.in_use_by_player = None
++            daemon.c3_volume_echoes.clear()
+         if daemon.playing or daemon.buffering:
+             # MA-side stop/queue-clear: release the Spotify session so the app
+             # drops the device as its playback target — the daemon would
+@@ -1240,6 +1248,7 @@
+         )
+         daemon.active_player_id = None
+         daemon.in_use_by_player = None
++        daemon.c3_volume_echoes.clear()
+         daemon.active_session_id = None
+         daemon.set_playing(False)
+         # a re-sync still running would wait for audio the ended session no longer sends
+@@ -1469,6 +1478,13 @@
+         :param daemon: The daemon the volume change originates from.
+         :param volume: The reported volume as a 0-100 percentage.
+         """
++        if daemon.player_id == "02:00:00:00:00:57" and daemon.in_use_by_player == daemon.player_id:
++            now = time.monotonic()
++            while daemon.c3_volume_echoes and daemon.c3_volume_echoes[0][1] <= now:
++                daemon.c3_volume_echoes.popleft()
++            if ack := next((x for x in daemon.c3_volume_echoes if x[0] == volume), None):
++                daemon.c3_volume_echoes.remove(ack)
++                return
+         # Ignore our own echo: the backend emits a 'volume' event for the value we
+         # just pushed in on_volume_change; re-applying it would ping-pong.
+         if volume == daemon.last_volume_sent:
+@@ -1527,6 +1543,16 @@
+         :param volume: Volume percentage to send.
+         :raises Exception: If the request to the backend fails.
+         """
++        ack = None
++        if (
++            daemon.player_id == "02:00:00:00:00:57"
++            and daemon.in_use_by_player == daemon.player_id
++            and self._resolve_volume_mode() == VOLUME_MODE_SYNC_SPOTIFY
++            and isinstance(daemon.backend, SoloistBackend)
++        ):
++            # Discard delayed echoes of older panel commands during a rapid nudge.
++            ack = (volume, time.monotonic() + 0.4)
++            daemon.c3_volume_echoes.append(ack)
+         previous_volume = daemon.last_volume_sent
+         # Record BEFORE the call: the backend echoes a 'volume' event back, and
+         # that echo can arrive over the event stream while we're still awaiting
+@@ -1536,6 +1562,9 @@
+         try:
+             await daemon.backend.set_volume(volume)
+         except Exception:
++            if ack is not None:
++                with suppress(ValueError):
++                    daemon.c3_volume_echoes.remove(ack)
+             # restore on failure so a retry of this value isn't wrongly deduped
+             daemon.last_volume_sent = previous_volume
+             raise
