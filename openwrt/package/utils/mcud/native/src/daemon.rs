@@ -22,6 +22,7 @@ const TTY: &str = "/dev/ttyS0";
 const FIFO: &str = "/tmp/mcu_cmd_fifo";
 const WDT: &str = "/dev/watchdog";
 const VOLUME_FILE: &str = "/etc/mcud.volume";
+const CHARGING_FILE: &str = "/tmp/mcud-charging";
 const BATTERY_FILE: &str = "/tmp/battery_status";
 const SOURCE_FILE: &str = "/tmp/audio_source";
 const META_FILE: &str = "/tmp/audiopro_meta.json";
@@ -72,7 +73,6 @@ struct Daemon {
     status: MaStatus,
     wrote_meta: bool,
     last_meta: Option<String>,
-    ma_volume_target: Option<(i32, Instant)>,
     ma_preset_emitted: Option<Instant>,
     mixer_target: i32,
     volume: i32,
@@ -94,6 +94,7 @@ struct Daemon {
     sleep_left: i32,
     last_keepalive: Instant,
     next_tick: Instant,
+    next_pcm: Instant,
     poweroff: bool,
 }
 
@@ -118,7 +119,9 @@ impl Daemon {
             .and_then(|s| str::from_utf8(&s).ok()?.trim().parse::<i32>().ok())
             .filter(|v| (0..=100).contains(v))
             .unwrap_or(cfg.volume);
+        // The MCU reports charger transitions, not the current state on every BAT+GET.
         let mut panel = Panel::default();
+        panel.charging = read_state(CHARGING_FILE).is_ok_and(|value| value == b"1\n");
         if let Ok(battery) = read_state(BATTERY_FILE) {
             panel.restore_battery(&battery);
         }
@@ -158,7 +161,6 @@ impl Daemon {
             status: MaStatus::default(),
             wrote_meta: false,
             last_meta: None,
-            ma_volume_target: None,
             ma_preset_emitted: None,
             mixer_target: volume,
             volume,
@@ -180,6 +182,7 @@ impl Daemon {
             sleep_left: 0,
             last_keepalive: now,
             next_tick: now,
+            next_pcm: now,
             poweroff: false,
         })
     }
@@ -274,7 +277,7 @@ impl Daemon {
         } else {
             b"AXX+MUT+000\n"
         });
-        self.sync_playback_to_mcu(self.mixer.is_some(), false);
+        self.sync_playback_to_mcu(false, false);
         self.sync_volume(Instant::now());
         self.tx(b"AXX+MCU+VER\nAXX+BAT+GET\nAXX+PLM+GET\n");
     }
@@ -434,23 +437,14 @@ impl Daemon {
         if self.muted {
             self.mute(false, now);
         }
-        if self.ma_active() && self.ma_set_volume(level, now) {
+        if self.ma_active() && self.ma_send(&format!("mixer volume {level}")) {
+            self.ma_legacy_readback(true);
             return;
         }
         self.volume = level;
         self.ramp(level, now);
         self.visible_changed(now);
         self.volume_persist = Some(now + Duration::from_secs(10));
-    }
-
-    fn ma_set_volume(&mut self, level: i32, now: Instant) -> bool {
-        if self.ma_send(&format!("mixer volume {level}")) {
-            self.ma_volume_target = Some((level, now));
-            self.ma_legacy_readback(true);
-            true
-        } else {
-            false
-        }
     }
 
     fn ma_legacy_readback(&mut self, volume: bool) {
@@ -462,31 +456,17 @@ impl Daemon {
     }
 
     fn adjust_volume(&mut self, steps: i32, now: Instant) {
+        let delta = steps.saturating_mul(self.cfg.ma_step);
         if self.ma_active() {
-            let base = self.visible_volume();
-            if (base == 0 && steps < 0) || (base == 100 && steps > 0) {
-                return;
-            }
             if self.muted {
                 self.mute(false, now);
             }
-            let relative = steps * self.cfg.ma_step;
-            if self.ma_send(&format!("mixer volume {relative:+}")) {
-                let base = self
-                    .ma_volume_target
-                    .filter(|(_, stamp)| now.duration_since(*stamp) < Duration::from_millis(1500))
-                    .map_or(base, |(level, _)| level);
-                self.ma_volume_target = Some(((base + relative).clamp(0, 100), now));
+            if self.ma_send(&format!("mixer volume {delta:+}")) {
                 self.ma_legacy_readback(true);
                 return;
             }
         }
-        let new = self
-            .mixer
-            .as_mut()
-            .and_then(|m| m.step_master(self.volume as u8, steps).ok())
-            .map_or(self.volume + steps, i32::from);
-        self.set_volume(new, now);
+        self.set_volume(self.volume.saturating_add(delta), now);
     }
 
     fn apply_ma(&mut self, next: MaStatus, now: Instant) {
@@ -496,7 +476,6 @@ impl Daemon {
         if next.snapshot {
             // Unsolicited server snapshots include absence as actual state.
             self.status = next;
-            self.ma_volume_target = None;
         } else {
             if next.power.is_some() {
                 self.status.power = next.power;
@@ -505,14 +484,7 @@ impl Daemon {
                 self.status.mode = next.mode;
             }
             if let Some(volume) = next.volume {
-                let corrected = self
-                    .ma_volume_target
-                    .filter(|(expected, at)| {
-                        now.duration_since(*at) < Duration::from_millis(1500)
-                            && *expected == i32::from(volume) + 1
-                    })
-                    .map_or(volume, |(expected, _)| expected as u8);
-                self.status.volume = Some(corrected);
+                self.status.volume = Some(volume);
             }
             if next.title.is_some() {
                 self.status.title = next.title;
@@ -533,26 +505,21 @@ impl Daemon {
             self.publish("/player/ma_volume", &volume.to_string(), true);
         }
         let owner = self.ma_active();
-        if old_owner != owner {
-            if !owner && let Some(level) = self.status.volume {
-                self.volume = i32::from(level);
-                self.volume_persist = Some(now + Duration::from_secs(10));
-            }
-            if !self.muted {
-                self.ramp(if owner { 100 } else { self.volume }, now);
-            }
+        // Save the logical level, never the unity gain used under Squeezelite.
+        if (owner || old_owner)
+            && let Some(level) = self.status.volume
+            && self.volume != i32::from(level)
+        {
+            self.volume = i32::from(level);
+            self.volume_persist = Some(now + Duration::from_secs(10));
+        }
+        if old_owner != owner && !self.muted {
+            self.ramp(if owner { 100 } else { self.volume }, now);
         }
         if old_visible != self.visible_volume() {
             self.visible_changed(now);
         }
-        let playing = if self.panel.source == Source::Wifi && (self.cfg.ma_owns || self.ma_active())
-        {
-            self.status.mode == Some(MaMode::Play)
-                && (!self.status.snapshot || self.status.power != Some(false))
-        } else {
-            self.audio_active()
-        };
-        self.set_playing(playing);
+        self.set_playing(self.audio_active());
         self.metadata();
     }
 
@@ -563,19 +530,13 @@ impl Daemon {
             self.wrote_meta = false;
             self.last_meta = None;
         }
-        if !self.cfg.ma_owns
-            && !self.muted
-            && let Some(volume) = self.status.volume
-        {
-            self.volume = i32::from(volume);
+        if !self.cfg.ma_owns && !self.muted && self.status.volume.is_some() {
             self.ramp(self.volume, now);
-            self.volume_persist = Some(now + Duration::from_secs(10));
         }
         self.status = MaStatus::default();
-        self.ma_volume_target = None;
         self.visible_changed(now);
         if self.cfg.ma_owns && self.panel.source == Source::Wifi {
-            self.set_playing(false);
+            self.set_playing(self.audio_active());
         }
     }
 
@@ -728,6 +689,7 @@ impl Daemon {
                 Action::Transport(op) => self.panel_transport(op, now),
                 Action::Preset(n) => self.panel_preset(n, now),
                 Action::Charge(state) => {
+                    let _ = persist(CHARGING_FILE, if state { b"1\n" } else { b"0\n" });
                     self.sensor("charging", if state { "true" } else { "false" });
                     self.effects.push(Event::Battery);
                     self.spawn(
@@ -819,8 +781,10 @@ impl Daemon {
         match self.panel.source {
             Source::Bluetooth if !self.cfg.sleep_in_bt => true,
             Source::Aux if !self.cfg.sleep_in_aux => true,
-            Source::Wifi if self.cfg.ma_owns => {
-                self.ma.connected() && self.status.mode == Some(MaMode::Play)
+            Source::Wifi if self.ma.connected() && (self.cfg.ma_owns || self.ma_active()) => {
+                (self.status.mode == Some(MaMode::Play)
+                    && (!self.status.snapshot || self.status.power != Some(false)))
+                    || crate::power::pcm_active()
             }
             _ => crate::power::pcm_active(),
         }
@@ -904,22 +868,12 @@ impl Daemon {
                 self.last_activity = now;
                 match suffix {
                     "/player/command" => self.mqtt_command(&payload, now),
-                    "/player/volume/set" => {
+                    "/player/volume/set" | "/player/ma_volume/set" => {
                         if let Ok(v) = payload.parse() {
                             self.set_volume(v, now);
                         }
                     }
                     "/player/mute/set" => self.mute(payload.eq_ignore_ascii_case("ON"), now),
-                    "/player/ma_volume/set" => {
-                        if let Ok(level) = payload.parse::<i32>() {
-                            let level = level.clamp(0, 100);
-                            if !self.ma_set_volume(level, now)
-                                && let Some(mixer) = &mut self.mixer
-                            {
-                                let _ = mixer.set_pct(c"Slimproto", level as u8);
-                            }
-                        }
-                    }
                     "/player/sleep/set" => {
                         if let Ok(v) = payload.parse() {
                             self.sleep(v, now);
@@ -1042,13 +996,7 @@ impl Daemon {
             let _ = mixer.tick(now);
         }
         if self.volume_persist.is_some_and(|at| now >= at) {
-            let line = format!("{}\n", self.volume);
-            if read_state(VOLUME_FILE).ok().as_deref() != Some(line.as_bytes())
-                && let Err(err) = persist(VOLUME_FILE, line.as_bytes())
-            {
-                eprintln!("mcud: persisting volume: {err}");
-            }
-            self.volume_persist = None;
+            self.save_volume();
         }
         if self.volume_sync.is_some_and(|at| now >= at) {
             self.sync_volume(now);
@@ -1059,6 +1007,11 @@ impl Daemon {
         self.children
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
 
+        // The PCM can start before MA reports play, or without MA in standalone.
+        if self.panel.source == Source::Wifi && now >= self.next_pcm {
+            self.next_pcm = now + Duration::from_millis(150);
+            self.set_playing(self.audio_active());
+        }
         if now < self.next_tick {
             return;
         }
@@ -1087,6 +1040,7 @@ impl Daemon {
         let has_route = default_route().is_some();
         if self.cfg.keepalive > 0
             && !self.panel.charging
+            && self.panel.standby != Some(true)
             && now.duration_since(self.last_keepalive)
                 >= Duration::from_secs(self.cfg.keepalive.into())
         {
@@ -1099,14 +1053,7 @@ impl Daemon {
         if active {
             self.last_activity = now;
         }
-        let playing = if self.panel.source == Source::Wifi && (self.cfg.ma_owns || self.ma_active())
-        {
-            self.status.mode == Some(MaMode::Play)
-                && (!self.status.snapshot || self.status.power != Some(false))
-        } else {
-            active
-        };
-        self.set_playing(playing);
+        self.set_playing(active);
 
         if let Some(deadline) = self.sleep_at {
             if now >= deadline {
@@ -1181,7 +1128,20 @@ impl Daemon {
         }
     }
 
+    fn save_volume(&mut self) {
+        let line = format!("{}\n", self.volume);
+        if read_state(VOLUME_FILE).ok().as_deref() != Some(line.as_bytes())
+            && let Err(err) = persist(VOLUME_FILE, line.as_bytes())
+        {
+            eprintln!("mcud: persisting volume: {err}");
+        }
+        self.volume_persist = None;
+    }
+
     fn shutdown(&mut self) {
+        if self.volume_persist.is_some() {
+            self.save_volume();
+        }
         const STEP: Duration = Duration::from_millis(50);
         self.clear_source();
         self.source_lease = None;

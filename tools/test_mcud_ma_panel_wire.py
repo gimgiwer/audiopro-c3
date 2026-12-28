@@ -45,6 +45,8 @@ def wait_for(fd: int, expected: bytes, duration: float = 2.0) -> None:
 
 
 def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
+    saved = Path("/etc/mcud.volume")
+    saved.write_text("100\n" if owns_ma else "50\n")
     master, slave = pty.openpty()
     SERIAL.symlink_to(os.ttyname(slave))
     FIFO.unlink(missing_ok=True)
@@ -109,6 +111,7 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
 
                         wait_for(peer.fileno(), b"players 0 100\n", 0.19)
                         if enabled and owns_ma:
+                            os.write(master, b"MCU+BAT++ON\n")
                             os.write(master, b"MCU+M2S+011\nMCU+PLM+000\n")
                             press(
                                 b"MCU+KEY+002\n", b"AXX+KEY+RDY\n", [], [], "unresolved"
@@ -240,6 +243,15 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                             )
                             if owns_ma:
                                 press(b"MCU+PLY+PUS\n", None, cold, [], "default_cold")
+                                press(
+                                    b"MCU+KEY+VOL+\n",
+                                    None,
+                                    [PLAYER + b" mixer volume +5"],
+                                    [],
+                                    "ma_level",
+                                )
+                            else:
+                                press(b"MCU+KEY+VOL+\n", None, [], [], "local_level")
 
                 finally:
                     daemon.terminate()
@@ -248,6 +260,9 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
         SERIAL.unlink()
         os.close(slave)
         os.close(master)
+    if enabled and owns_ma:
+        assert Path("/tmp/mcud-charging").read_text().strip() == "1"
+    assert saved.read_text().strip() == ("25" if owns_ma else "55")
     return evidence
 
 

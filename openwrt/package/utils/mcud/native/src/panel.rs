@@ -44,7 +44,7 @@ impl Source {
 }
 
 #[derive(Default)]
-pub(crate) struct PlaybackMirror(Option<bool>);
+pub(crate) struct PlaybackMirror(Option<(bool, bool)>);
 
 impl PlaybackMirror {
     pub(crate) fn update(
@@ -54,7 +54,8 @@ impl PlaybackMirror {
         wake_wifi: bool,
     ) -> Option<&'static [u8]> {
         let wire = playing && mixer_ready;
-        if self.0.replace(wire) == Some(wire) {
+        let state = (wire, wire && wake_wifi);
+        if self.0.replace(state) == Some(state) {
             None
         } else if wire && wake_wifi {
             // The amplifier can be in standby while the network player is online.
@@ -263,6 +264,7 @@ pub(crate) struct Panel {
     pub(crate) source: Source,
     confirmed_source: Option<Source>,
     pub(crate) charging: bool,
+    pub(crate) standby: Option<bool>,
     pub(crate) battery_pct: i32,
     pub(crate) version: String,
     counter: Option<i32>,
@@ -279,6 +281,7 @@ impl Default for Panel {
             source: Source::Wifi,
             confirmed_source: None,
             charging: false,
+            standby: None,
             battery_pct: 100,
             version: String::new(),
             counter: None,
@@ -447,6 +450,8 @@ impl Panel {
                 "PLY-PUS" => self.transport(Button::Pause, Transport::Pause, out),
                 "PLY+PRV" => self.transport(Button::Prev, Transport::Prev, out),
                 "PLY+NXT" => self.transport(Button::Next, Transport::Next, out),
+                "POW+SAV" => self.standby = Some(true),
+                "POW+RES" => self.standby = Some(false),
                 "POW+OFF" => out.push(Action::Shutdown),
                 // PLY-STP is an Alexa cancel on this MCU, not a transport key.
                 _ => {

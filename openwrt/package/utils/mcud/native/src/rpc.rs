@@ -12,6 +12,11 @@ impl Daemon {
         match (rpc, args) {
             (Rpc::Status, _) => {
                 reply.bool(c"power", true);
+                reply.bool(c"playing", self.playing);
+                reply.bool(c"ma_connected", self.ma.connected());
+                if let Some(standby) = self.panel.standby {
+                    reply.bool(c"mcu_standby", standby);
+                }
                 reply.int(c"volume", self.visible_volume());
                 reply.text(c"ma_status_feed", self.ma.status_feed());
                 #[cfg(feature = "album-palette")]

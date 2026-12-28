@@ -212,12 +212,6 @@ impl Mixer {
         Ok(raw_to_pct(raw64(value), raw64(min), raw64(max)))
     }
 
-    pub fn step_master(&mut self, current: u8, steps: i32) -> io::Result<u8> {
-        let elem = self.elem(c"Master")?;
-        let (min, max) = range(elem)?;
-        Ok(step_pct(current, steps, raw64(min), raw64(max)))
-    }
-
     pub fn set_master(&mut self, pct: u8) -> io::Result<()> {
         self.ramp = None;
         let elem = self.elem(c"Master")?;
@@ -349,35 +343,9 @@ fn raw_to_pct(value: i64, min: i64, max: i64) -> u8 {
         .map_or(0, |(pct, _)| pct as u8)
 }
 
-fn step_pct(current: u8, steps: i32, min: i64, max: i64) -> u8 {
-    if steps == 0 {
-        return current;
-    }
-    let step = (i128::from(max) - i128::from(min) + 8) / 16;
-    let raw = i128::from(pct_to_raw(current, min, max)) + step * i128::from(steps);
-    let pct = raw_to_pct(raw.clamp(i128::from(min), i128::from(max)) as i64, min, max);
-    if pct == current {
-        current.saturating_add_signed(steps.signum() as i8).min(100)
-    } else {
-        pct
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn master_key_steps_are_clamped_and_cannot_round_to_the_same_position() {
-        assert_eq!(step_pct(0, 1, 0, 1000), 1);
-        assert_eq!(step_pct(100, 1, 0, 1000), 100);
-        assert_eq!(step_pct(1, -1, 0, 1000), 0);
-        assert_eq!(step_pct(50, 0, 0, 1000), 50);
-        assert_eq!(step_pct(50, 1, 0, 1000), 67);
-        assert_eq!(step_pct(50, -1, 0, 1000), 37);
-        assert_eq!(step_pct(50, i32::MAX, 0, 1000), 100);
-        assert_eq!(step_pct(50, i32::MIN, 0, 1000), 0);
-    }
 
     #[test]
     fn master_curve_keeps_one_percent_audible_and_full_volume_unity() {

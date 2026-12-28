@@ -433,3 +433,23 @@ fn absent_mixer_keeps_play_off_and_non_wifi_start_only_mirrors_play() {
         Some(b"AXX+PLY+001\n".as_slice())
     );
 }
+
+#[test]
+fn wifi_start_after_an_active_external_input_still_wakes_the_amplifier() {
+    let mut mcu = PlaybackMirror::default();
+    mcu.update(true, true, false);
+    assert_eq!(
+        mcu.update(true, true, true),
+        Some(b"AXX+POW+000\nAXX+PLY+001\n".as_slice())
+    );
+    assert_eq!(mcu.update(true, true, true), None);
+}
+
+#[test]
+fn standby_notifications_do_not_start_or_stop_transport() {
+    let mut r = Replay::new();
+    r.expect(1000, "MCU+POW+SAV", &[]);
+    assert_eq!(r.panel.standby, Some(true));
+    r.expect(1100, "MCU+POW+RES", &[]);
+    assert_eq!(r.panel.standby, Some(false));
+}
