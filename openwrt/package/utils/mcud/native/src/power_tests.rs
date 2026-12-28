@@ -114,12 +114,12 @@ fn held_duck_lock_and_paused_players_never_get_unducked() {
 
     let file = std::fs::File::create_new(&path).unwrap();
     file.try_lock().unwrap();
-    for_abandoned_ducks_at(&path, &paused, |_| panic!("live duck lock"));
+    for_abandoned_ducks_at(&path, &paused, true, |_| panic!("live duck lock"));
     file.unlock().unwrap();
 
     let mut seen = Vec::new();
-    for_abandoned_ducks_at(&path, &paused, |name| seen.push(name));
-    assert_eq!(seen, ["Music", "TTS", "Alarm", "Timer", "UPnP"]);
+    for_abandoned_ducks_at(&path, &paused, true, |name| seen.push(name));
+    assert_eq!(seen, ["Spotify", "Music", "TTS", "Alarm", "Timer", "UPnP"]);
     drop(file);
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(paused).unwrap();

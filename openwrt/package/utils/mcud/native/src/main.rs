@@ -25,7 +25,9 @@ mod source_lease;
 mod ubus;
 
 fn main() -> std::process::ExitCode {
-    let result = config::Config::parse(std::env::args_os().skip(1)).and_then(|cfg| {
+    let result = config::Config::parse(std::env::args_os().skip(1)).and_then(|mut cfg| {
+        cfg.shared_spotify_volume = !cfg.ma_owns
+            && std::env::var_os("MCUD_C3_SPOTIFY_VOLUME").is_some_and(|value| value == "1");
         run(cfg
             .with_ma_event_status(std::env::var_os("MCUD_MA_EVENT_STATUS").as_deref())
             .with_ma_palette_push(std::env::var_os("MCUD_MA_PALETTE_PUSH").as_deref())

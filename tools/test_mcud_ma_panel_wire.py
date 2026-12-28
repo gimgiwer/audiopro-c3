@@ -46,7 +46,11 @@ def wait_for(fd: int, expected: bytes, duration: float = 2.0) -> None:
 
 def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
     saved = Path("/etc/mcud.volume")
-    saved.write_text("100\n" if owns_ma else "50\n")
+    handoff = owns_ma and not enabled
+    marker = Path("/tmp/mcud-ma-volume-handoff")
+    if handoff:
+        marker.touch()
+    saved.write_text("25\n" if handoff else "100\n" if owns_ma else "50\n")
     master, slave = pty.openpty()
     SERIAL.symlink_to(os.ttyname(slave))
     FIFO.unlink(missing_ok=True)
@@ -124,10 +128,12 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                             + b" ip%3A127.0.0.1%3A2345\n"
                         )
                         wait_for(peer.fileno(), b"status - 1 tags:alKd\n", 1.15)
-                        peer.sendall(
-                            PLAYER + b" status - 1 tags:alKd power%3A0 mode%3Astop "
-                            b"mixer%20volume%3A25\n"
-                        )
+                        stopped = PLAYER + b" status - 1 tags:alKd power%3A0 mode%3Astop "
+                        if handoff:
+                            peer.sendall(stopped + b"mixer%20volume%3A19\n")
+                            wait_for(peer.fileno(), PLAYER + b" mixer volume 25\n", 0.3)
+                            assert marker.is_file()
+                        peer.sendall(stopped + b"mixer%20volume%3A25\n")
                         cold = [PLAYER + b" power 1", PLAYER + b" button play"]
                         toggle = [PLAYER + b" button play_pause"]
                         if enabled and owns_ma:
@@ -262,7 +268,10 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
         os.close(master)
     if enabled and owns_ma:
         assert Path("/tmp/mcud-charging").read_text().strip() == "1"
-    assert saved.read_text().strip() == ("25" if owns_ma else "55")
+    assert not marker.exists()
+    expected_volume = "25" if owns_ma else "55"
+    assert saved.read_text().strip() == expected_volume
+    assert Path("/tmp/mcud.volume").read_text().strip() == expected_volume
     return evidence
 
 

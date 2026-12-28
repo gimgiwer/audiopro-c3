@@ -21,6 +21,8 @@ use crate::ubus::{self, Arg, Reply, Rpc, Ubus};
 const TTY: &str = "/dev/ttyS0";
 const FIFO: &str = "/tmp/mcu_cmd_fifo";
 const WDT: &str = "/dev/watchdog";
+const MA_VOLUME_HANDOFF: &str = "/tmp/mcud-ma-volume-handoff";
+const LIVE_VOLUME_FILE: &str = "/tmp/mcud.volume";
 const VOLUME_FILE: &str = "/etc/mcud.volume";
 const CHARGING_FILE: &str = "/tmp/mcud-charging";
 const BATTERY_FILE: &str = "/tmp/battery_status";
@@ -77,6 +79,7 @@ struct Daemon {
     mixer_target: i32,
     volume: i32,
     volume_persist: Option<Instant>,
+    volume_handoff: Option<Instant>,
     volume_sync: Option<Instant>,
     volume_publish: Option<Instant>,
     published_volume_at: Option<Instant>,
@@ -129,7 +132,7 @@ impl Daemon {
             .with_event_status(cfg.ma_event_status);
         #[cfg(feature = "album-palette")]
         let (ma, palette_socket) = configure_palette(ma, &cfg, now);
-        let mixer = init_mixer(volume)
+        let mixer = init_mixer(volume, cfg.shared_spotify_volume)
             .inspect_err(|err| eprintln!("mcud: ALSA not ready; keeping mute: {err}"))
             .ok();
         let muted = mixer.is_none();
@@ -139,6 +142,7 @@ impl Daemon {
             .and_then(|r| r.inspect_err(|e| eprintln!("mcud: MQTT: {e}")).ok());
         let iface = default_route();
         let net = i32::from(iface.is_some());
+        let volume_handoff = (cfg.ma_owns && Path::new(MA_VOLUME_HANDOFF).is_file()).then_some(now);
         Ok(Self {
             cfg,
             started: now,
@@ -165,6 +169,7 @@ impl Daemon {
             mixer_target: volume,
             volume,
             volume_persist: None,
+            volume_handoff,
             volume_sync: None,
             volume_publish: None,
             published_volume_at: None,
@@ -278,6 +283,7 @@ impl Daemon {
             b"AXX+MUT+000\n"
         });
         self.sync_playback_to_mcu(false, false);
+        self.write_live_volume();
         self.sync_volume(Instant::now());
         self.tx(b"AXX+MCU+VER\nAXX+BAT+GET\nAXX+PLM+GET\n");
     }
@@ -291,7 +297,8 @@ impl Daemon {
     }
 
     fn ma_active(&self) -> bool {
-        self.ma.connected()
+        self.volume_handoff.is_none()
+            && self.ma.connected()
             && self.ma.player_id().is_some()
             && self.status.volume.is_some()
             && (self.cfg.ma_owns
@@ -420,7 +427,15 @@ impl Daemon {
         self.volume_publish = None;
     }
 
+    fn write_live_volume(&self) {
+        let _ = persist(
+            LIVE_VOLUME_FILE,
+            format!("{}\n", self.visible_volume()).as_bytes(),
+        );
+    }
+
     fn visible_changed(&mut self, now: Instant) {
+        self.write_live_volume();
         self.sync_volume(now);
         if let Some(sent) = self
             .published_volume_at
@@ -503,6 +518,18 @@ impl Daemon {
             && old_volume != Some(volume)
         {
             self.publish("/player/ma_volume", &volume.to_string(), true);
+        }
+        if let (Some(retry), Some(level)) = (self.volume_handoff, self.status.volume) {
+            // Keep the output gain bounded until MA confirms the standalone level.
+            if i32::from(level) == self.volume {
+                self.volume_handoff = None;
+                let _ = fs::remove_file(MA_VOLUME_HANDOFF);
+            } else if now >= retry {
+                self.volume_handoff = Some(now + Duration::from_secs(3));
+                if self.ma_send(&format!("mixer volume {}", self.volume)) {
+                    self.ma_legacy_readback(true);
+                }
+            }
         }
         let owner = self.ma_active();
         // Save the logical level, never the unity gain used under Squeezelite.
@@ -1024,7 +1051,7 @@ impl Daemon {
             } else {
                 self.volume
             };
-            if let Ok(mixer) = init_mixer(target) {
+            if let Ok(mixer) = init_mixer(target, self.cfg.shared_spotify_volume) {
                 self.mixer = Some(mixer);
                 self.mixer_target = target;
                 self.mute(self.user_muted, now);
@@ -1091,7 +1118,7 @@ impl Daemon {
         }
         self.recover_stall(stall.poll(self.clock(now) / 1000));
         if let Some(mixer) = &mut self.mixer {
-            crate::power::for_abandoned_ducks(|name| {
+            crate::power::for_abandoned_ducks(self.cfg.shared_spotify_volume, |name| {
                 if let Ok(name) = std::ffi::CString::new(name)
                     && mixer.get_pct(&name).is_ok_and(|pct| pct < 100)
                 {
@@ -1256,13 +1283,16 @@ fn default_route() -> Option<String> {
     crate::power::default_route_iface()
 }
 
-fn init_mixer(level: i32) -> io::Result<Mixer> {
+fn init_mixer(level: i32, shared_spotify_volume: bool) -> io::Result<Mixer> {
     for (name, err) in Mixer::probe_pcms() {
         eprintln!("mcud: ALSA {name}: {err}");
     }
     let mut mixer = Mixer::open()?;
     for &control in crate::mixer::DUCK_CONTROLS {
         let _ = mixer.set_pct(control, 100);
+    }
+    if shared_spotify_volume {
+        let _ = mixer.set_pct(c"Spotify", 100);
     }
     mixer.set_master(level as u8)?;
     Ok(mixer)

@@ -46,12 +46,14 @@ export RUSTFLAGS="-C target-feature=-crt-static -L $ST/usr/lib -C link-arg=-L$ST
 cd "$LIBRESPOT_SRC"
 # Feature set matches what the speaker actually links: alsa + rustls + libmdns.
 # The defaults would pull in rodio and native-tls and fail.
-cargo +nightly build --release --target mipsel-unknown-linux-musl \
+export RUSTC="$(rustup which --toolchain nightly rustc)"
+export RUSTDOC="$(rustup which --toolchain nightly rustdoc)"
+"$(rustup which --toolchain nightly cargo)" build --locked --release --target mipsel-unknown-linux-musl \
     -Z build-std=std,panic_abort \
     --no-default-features \
     --features "alsa-backend,rustls-tls-webpki-roots,with-libmdns,tremor-decoder"
 
-BIN="target/mipsel-unknown-linux-musl/release/librespot"
+BIN="${CARGO_TARGET_DIR:-target}/mipsel-unknown-linux-musl/release/librespot"
 "$TC/bin/mipsel-openwrt-linux-strip" "$BIN"
 echo
 echo "built: $(du -h "$BIN" | cut -f1)"

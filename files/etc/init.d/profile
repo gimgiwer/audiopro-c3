@@ -100,7 +100,14 @@ apply() {
 	if [ "$have" != "$want" ]; then
 		uci -q set mcud.main.ma_owns_volume="$want"
 		[ "$automatic" = 1 ] || uci -q commit mcud
-		/etc/init.d/mcud running 2>/dev/null && /etc/init.d/mcud restart
+		if /etc/init.d/mcud running 2>/dev/null; then
+			if [ "$want" = 1 ] && [ -r /tmp/mcud.volume ]; then
+				: >/tmp/mcud-ma-volume-handoff
+			elif [ "$want" = 0 ]; then
+				rm -f /tmp/mcud-ma-volume-handoff
+			fi
+			/etc/init.d/mcud restart || return 1
+		fi
 	fi
 
 	logger -t profile "$mode"

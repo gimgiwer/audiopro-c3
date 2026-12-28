@@ -1,0 +1,265 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 822b9df..5ad5d70 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1986,6 +1986,7 @@ dependencies = [
+  "gstreamer-app",
+  "gstreamer-audio",
+  "jack",
++ "libc",
+  "libpulse-binding",
+  "libpulse-simple-binding",
+  "librespot-audio",
+diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
+index 4d738d7..9698609 100644
+--- a/connect/src/spirc.rs
++++ b/connect/src/spirc.rs
+@@ -279,6 +279,9 @@ impl Spirc {
+         task.connect_state.set_volume(0);
+
+         match initial_volume.try_into() {
++            Ok(_) if task.mixer.uses_device_volume() => {
++                task.connect_state.set_volume(u32::from(task.mixer.volume()));
++            }
+             Ok(volume) => {
+                 task.set_volume(volume);
+                 // we don't want to update the volume initially,
+@@ -553,7 +556,11 @@ impl SpircTask {
+                 _ = mixer_poll.tick(), if !self.update_volume && self.connect_state.is_active() => {
+                     let hw_volume = self.mixer.volume();
+                     let known = self.connect_state.device_info().volume as u16;
+-                    if hw_volume.abs_diff(known) > MIXER_POLL_TOLERANCE {
++                    if self.mixer.uses_device_volume() {
++                        if hw_volume != known {
++                            self.report_mixer_volume(hw_volume);
++                        }
++                    } else if hw_volume.abs_diff(known) > MIXER_POLL_TOLERANCE {
+                         debug!("mixer moved externally: {known} -> {hw_volume}");
+                         self.set_volume(hw_volume);
+                     }
+@@ -1564,7 +1571,13 @@ impl SpircTask {
+         // Synchronize the volume from the mixer. This is useful on
+         // systems that can switch sources from and back to librespot.
+         let current_volume = self.mixer.volume();
+-        self.set_volume(current_volume);
++        if self.mixer.uses_device_volume() {
++            if u32::from(current_volume) != self.connect_state.device_info().volume {
++                self.report_mixer_volume(current_volume);
++            }
++        } else {
++            self.set_volume(current_volume);
++        }
+     }
+
+     fn handle_play_pause(&mut self) {
+@@ -1945,16 +1958,19 @@ impl SpircTask {
+         let old_volume = self.connect_state.device_info().volume;
+         let new_volume = volume as u32;
+         if old_volume != new_volume || self.mixer.volume() != volume {
+-            self.update_volume = true;
+-
+-            self.connect_state.set_volume(new_volume);
+             self.mixer.set_volume(volume);
+-            if let Some(cache) = self.session.cache() {
+-                cache.save_volume(volume)
+-            }
+-            if self.connect_state.is_active() {
+-                self.player.emit_volume_changed_event(volume);
+-            }
++            self.report_mixer_volume(volume);
++        }
++    }
++
++    fn report_mixer_volume(&mut self, volume: u16) {
++        self.update_volume = true;
++        self.connect_state.set_volume(u32::from(volume));
++        if let Some(cache) = self.session.cache() {
++            cache.save_volume(volume)
++        }
++        if self.connect_state.is_active() {
++            self.player.emit_volume_changed_event(volume);
+         }
+     }
+ }
+diff --git a/playback/Cargo.toml b/playback/Cargo.toml
+index adf71ab..e0c15b0 100644
+--- a/playback/Cargo.toml
++++ b/playback/Cargo.toml
+@@ -54,6 +54,7 @@ librespot-core = { version = "0.8.0", path = "../core", default-features = false
+ librespot-metadata = { version = "0.8.0", path = "../metadata", default-features = false }
+
+ futures-util = { version = "0.3", default-features = false, features = ["std"] }
++libc = "0.2"
+ log = "0.4"
+ portable-atomic = "1"
+ shell-words = "1.1"
+diff --git a/playback/src/mixer/c3.rs b/playback/src/mixer/c3.rs
+new file mode 100644
+index 0000000..a2ddb7a
+--- /dev/null
++++ b/playback/src/mixer/c3.rs
+@@ -0,0 +1,109 @@
++use std::fs::{File, OpenOptions};
++use std::io::{self, Read, Write};
++use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
++use std::sync::atomic::{AtomicU8, Ordering};
++
++use librespot_core::Error;
++
++use super::{Mixer, MixerConfig};
++
++const LEVEL_PATH: &str = "/tmp/mcud.volume";
++const COMMAND_FIFO: &str = "/tmp/mcu_cmd_fifo";
++const FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOFOLLOW;
++
++pub struct C3Mixer(AtomicU8);
++
++impl C3Mixer {
++    pub const NAME: &'static str = "c3";
++}
++
++fn read_level() -> io::Result<u8> {
++    let file = OpenOptions::new()
++        .read(true)
++        .custom_flags(FLAGS)
++        .open(LEVEL_PATH)?;
++    read_level_file(file)
++}
++
++fn read_level_file(file: File) -> io::Result<u8> {
++    if !file.metadata()?.is_file() {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidData,
++            "invalid C3 volume file",
++        ));
++    }
++    let mut value = String::new();
++    file.take(5).read_to_string(&mut value)?;
++    value
++        .trim()
++        .parse::<u8>()
++        .ok()
++        .filter(|n| *n <= 100)
++        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid C3 volume"))
++}
++
++fn send_level(level: u8) -> io::Result<()> {
++    let mut fifo = OpenOptions::new()
++        .write(true)
++        .custom_flags(FLAGS)
++        .open(COMMAND_FIFO)?;
++    if !fifo.metadata()?.file_type().is_fifo() {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidData,
++            "invalid C3 command FIFO",
++        ));
++    }
++    // A single short write stays atomic when other local controls use the FIFO.
++    fifo.write_all(format!("AXX+VOL+{level:03}\n").as_bytes())
++}
++
++fn volume_to_pct(volume: u16) -> u8 {
++    ((u32::from(volume) * 100 + 32767) / 65535) as u8
++}
++
++fn pct_to_volume(pct: u8) -> u16 {
++    ((u32::from(pct) * 65535 + 50) / 100) as u16
++}
++
++impl Mixer for C3Mixer {
++    fn open(_: MixerConfig) -> Result<Self, Error> {
++        Ok(Self(AtomicU8::new(
++            read_level().map_err(Error::unavailable)?,
++        )))
++    }
++
++    fn volume(&self) -> u16 {
++        let level = match read_level() {
++            Ok(level) => {
++                self.0.store(level, Ordering::Relaxed);
++                level
++            }
++            Err(_) => self.0.load(Ordering::Relaxed),
++        };
++        pct_to_volume(level)
++    }
++
++    fn set_volume(&self, volume: u16) {
++        if let Err(err) = send_level(volume_to_pct(volume)) {
++            warn!("could not set C3 volume: {err}");
++        }
++    }
++
++    fn uses_device_volume(&self) -> bool {
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_logical_level_round_trips() {
++        for pct in 0..=100 {
++            assert_eq!(volume_to_pct(pct_to_volume(pct)), pct);
++        }
++        assert_eq!(pct_to_volume(0), 0);
++        assert_eq!(pct_to_volume(100), u16::MAX);
++    }
++}
+diff --git a/playback/src/mixer/mod.rs b/playback/src/mixer/mod.rs
+index 89d0323..556a44b 100644
+--- a/playback/src/mixer/mod.rs
++++ b/playback/src/mixer/mod.rs
+@@ -15,6 +15,10 @@ pub trait Mixer: Send + Sync {
+     fn volume(&self) -> u16;
+     fn set_volume(&self, volume: u16);
+
++    fn uses_device_volume(&self) -> bool {
++        false
++    }
++
+     fn get_soft_volume(&self) -> Box<dyn VolumeGetter + Send> {
+         Box::new(NoOpVolume)
+     }
+@@ -31,6 +35,9 @@ impl VolumeGetter for NoOpVolume {
+     }
+ }
+
++#[cfg(target_os = "linux")]
++mod c3;
++
+ pub mod softmixer;
+ use self::softmixer::SoftMixer;
+
+@@ -68,6 +75,8 @@ pub const MIXERS: &[(&str, MixerFn)] = &[
+     (SoftMixer::NAME, mk_sink::<SoftMixer>), // default goes first
+     #[cfg(feature = "alsa-backend")]
+     (AlsaMixer::NAME, mk_sink::<AlsaMixer>),
++    #[cfg(target_os = "linux")]
++    (c3::C3Mixer::NAME, mk_sink::<c3::C3Mixer>),
+ ];
+
+ pub fn find(name: Option<&str>) -> Option<MixerFn> {
+diff --git a/src/main.rs b/src/main.rs
+index 6be902a..1fe54c7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -344,7 +344,7 @@ async fn get_setup() -> Setup {
+     // Options that have different descriptions
+     // depending on what backends were enabled at build time.
+     #[cfg(feature = "alsa-backend")]
+-    const MIXER_TYPE_DESC: &str = "Mixer to use {alsa|softvol}. Defaults to softvol.";
++    const MIXER_TYPE_DESC: &str = "Mixer to use {alsa|c3|softvol}. Defaults to softvol.";
+     #[cfg(not(feature = "alsa-backend"))]
+     const MIXER_TYPE_DESC: &str = "Not supported by the included audio backend(s).";
+     #[cfg(any(
+@@ -922,6 +922,6 @@ async fn get_setup() -> Setup {
+             MIXER_TYPE,
+             MIXER_TYPE_SHORT,
+             &opt_str(MIXER_TYPE).unwrap_or_default(),
+-            "alsa, softvol",
++            "alsa, c3, softvol",
+             "softvol",
+         );

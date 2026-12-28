@@ -195,11 +195,21 @@ impl Stall {
     }
 }
 
-pub(crate) fn for_abandoned_ducks(visit: impl FnMut(&'static str)) {
-    for_abandoned_ducks_at(Path::new(DUCK_LOCK), Path::new(PAUSED_STATE), visit);
+pub(crate) fn for_abandoned_ducks(shared_spotify: bool, visit: impl FnMut(&'static str)) {
+    for_abandoned_ducks_at(
+        Path::new(DUCK_LOCK),
+        Path::new(PAUSED_STATE),
+        shared_spotify,
+        visit,
+    );
 }
 
-fn for_abandoned_ducks_at(lock: &Path, paused: &Path, mut visit: impl FnMut(&'static str)) {
+fn for_abandoned_ducks_at(
+    lock: &Path,
+    paused: &Path,
+    shared_spotify: bool,
+    mut visit: impl FnMut(&'static str),
+) {
     let Ok(lock) = OpenOptions::new()
         .read(true)
         .write(true)
@@ -213,6 +223,9 @@ fn for_abandoned_ducks_at(lock: &Path, paused: &Path, mut visit: impl FnMut(&'st
     // Hold the lock through restore so ducking can't race this sweep.
     if lock.try_lock().is_err() {
         return;
+    }
+    if shared_spotify {
+        visit("Spotify");
     }
     let mut buffer = [0; 128];
     let paused = read_limited(paused, &mut buffer).unwrap_or_default();

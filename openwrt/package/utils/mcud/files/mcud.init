@@ -79,7 +79,11 @@ start_service() {
 		fi
 		[ "$#" -eq 0 ] || procd_set_param env "$@"
 	elif [ "$prof_mode" = "standalone" ]; then
-		procd_set_param env "MCUD_STANDALONE_PRESET_RPC=1"
+		set -- "MCUD_STANDALONE_PRESET_RPC=1"
+		if [ "$(uci -q get librespot.main.mixer)" = c3 ]; then
+			set -- "$@" "MCUD_C3_SPOTIFY_VOLUME=1"
+		fi
+		procd_set_param env "$@"
 	fi
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1

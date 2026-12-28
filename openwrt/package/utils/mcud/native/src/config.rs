@@ -24,6 +24,7 @@ pub(crate) struct Config {
     pub ma_palette_push: bool,
     pub ma_panel_presets: u8,
     pub standalone_preset_rpc: bool,
+    pub shared_spotify_volume: bool,
 }
 
 impl Default for Config {
@@ -51,6 +52,7 @@ impl Default for Config {
             ma_palette_push: false,
             ma_panel_presets: 0,
             standalone_preset_rpc: false,
+            shared_spotify_volume: false,
         }
     }
 }

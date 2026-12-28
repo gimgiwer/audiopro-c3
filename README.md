@@ -165,7 +165,7 @@ uci commit profile
 
 Set `profile.main.auto='1'`, commit the setting and restart `profile` to let the speaker switch on its own. It starts in Smart Home and falls back to Standalone after 120 seconds without a Music Assistant CLI response. It returns after 60 seconds of stable responses. The switch waits for idle Wi-Fi playback. It updates the running configuration in RAM and leaves auxiliary services, such as the web UI and cron, disabled in the fallback.
 
-In Smart Home, Music Assistant owns the Wi-Fi volume even while idle. Standalone still has separate Spotify and AirPlay gain controls. The Rust daemon uses the same 0–100 scale and key step in both profiles. AirPlay discovery and `audiopro.local` require Avahi.
+In Smart Home, Music Assistant owns the Wi-Fi volume even while idle. With the Rust daemon and `librespot.main.mixer=c3`, Standalone Spotify uses the same Master volume as the panel and local controls. AirPlay retains separate sender volume control. The Rust daemon uses the same 0–100 scale and key step in both profiles. AirPlay discovery and `audiopro.local` require Avahi.
 
 ### Home Assistant
 
