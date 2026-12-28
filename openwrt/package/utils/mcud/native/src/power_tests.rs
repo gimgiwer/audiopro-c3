@@ -1,6 +1,6 @@
 use super::*;
 
-const RUNNING: &str = "state: RUNNING\nowner_pid   : 5621\ntstamp      : 62.891\n\
+const RUNNING: &str = "state: RUNNING\nowner_pid   : 5621\ntrigger_time: 62.891\n\
                       appl_ptr    : 0\nhw_ptr      : 55000\n";
 
 #[test]
@@ -24,8 +24,12 @@ eth1 00000000 0100000A 0003 0 0 10 00000000 0 0 0
 fn running_requires_real_counters_and_resolves_only_known_services() {
     let sample = Stream::parse(RUNNING).unwrap();
     assert_eq!((sample.hw, sample.tid), (55000, 5621));
-    assert_eq!(&sample.stamp[..6], b"62.891");
+    assert_eq!(&sample.trigger[..6], b"62.891");
     assert_eq!(Stream::parse("closed\n"), None);
+    assert_eq!(
+        Stream::parse(&format!("{RUNNING}tstamp: 401.25\n")),
+        Stream::parse(&format!("{RUNNING}tstamp: 406.25\n"))
+    );
     assert_eq!(
         Stream::parse("state: DRAINING\nhw_ptr: 12\ntstamp: 30.1\n"),
         None
@@ -120,4 +124,47 @@ fn held_duck_lock_and_paused_players_never_get_unducked() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(paused).unwrap();
     std::fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn retry_budget_survives_reopen_until_the_new_stream_advances() {
+    let mut stall = Stall::default();
+    let stream = Stream::parse(RUNNING).unwrap();
+    let resolve = |_| Some(("squeezelite", 5580));
+    for (begin, expected) in [(150, 1), (270, 2), (390, 3)] {
+        let stream = Stream {
+            tid: stream.tid + expected,
+            ..stream
+        };
+        assert_eq!(stall.check(begin - 5, None, resolve), None);
+        for t in (begin..begin + 30).step_by(5) {
+            assert_eq!(stall.check(t, Some(stream), resolve), None);
+        }
+        assert_eq!(
+            stall.check(begin + 30, Some(stream), resolve),
+            Some(StallAction::Recover {
+                service: "squeezelite",
+                owner: 5580,
+                attempt: expected as u8,
+            })
+        );
+    }
+    let reopened = Stream {
+        tid: stream.tid + 4,
+        ..stream
+    };
+    assert_eq!(stall.check(505, None, resolve), None);
+    for t in (510..540).step_by(5) {
+        assert_eq!(stall.check(t, Some(reopened), resolve), None);
+    }
+    assert_eq!(
+        stall.check(540, Some(reopened), resolve),
+        Some(StallAction::Exhausted)
+    );
+    let moving = Stream {
+        hw: 55001,
+        ..reopened
+    };
+    assert_eq!(stall.check(545, Some(moving), resolve), None);
+    assert_eq!(stall.tries, 0);
 }

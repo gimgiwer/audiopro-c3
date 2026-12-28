@@ -61,7 +61,7 @@ fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stream {
     hw: u64,
-    stamp: [u8; 48],
+    trigger: [u8; 48],
     tid: i32,
 }
 
@@ -71,18 +71,18 @@ impl Stream {
             return None;
         }
         let hw = field(status, "hw_ptr")?.parse().ok()?;
-        // Never restart on missing counters (e.g. a kernel without verbose procfs).
-        let stamp = field(status, "tstamp")
-            .filter(|s| !s.is_empty())?
-            .as_bytes();
-        let mut stamp_buf = [0; 48];
-        stamp_buf.get_mut(..stamp.len())?.copy_from_slice(stamp);
+        // The status timestamp can change on each read even with a stalled hw_ptr.
+        let trigger = field(status, "trigger_time").filter(|s| !s.is_empty())?;
+        let mut trigger_buf = [0; 48];
+        trigger_buf
+            .get_mut(..trigger.len())?
+            .copy_from_slice(trigger.as_bytes());
         let tid = field(status, "owner_pid")
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
         Some(Self {
             hw,
-            stamp: stamp_buf,
+            trigger: trigger_buf,
             tid,
         })
     }
@@ -150,9 +150,15 @@ impl Stall {
         lookup: impl FnOnce(i32) -> Option<(&'static str, i32)>,
     ) -> Option<StallAction> {
         if stream.is_none() || self.last != stream {
+            if let (Some(previous), Some(current)) = (self.last, stream)
+                && previous.tid == current.tid
+                && previous.trigger == current.trigger
+                && previous.hw != current.hw
+            {
+                self.tries = 0;
+            }
             self.last = stream;
             self.ticks = 0;
-            self.tries = 0;
             return None;
         }
         let stream = stream?;
