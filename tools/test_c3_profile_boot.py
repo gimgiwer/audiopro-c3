@@ -49,6 +49,7 @@ procd_close_instance() { :; }
 procd_running() { test -f "/tmp/running-$1"; }
 procd_lock() { :; }
 procd_kill() {
+    test ! -f "/tmp/refuse-stop-$1" || return 1
     rm -f "/tmp/running-$1"
     printf 'stop %s\n' "$1" >> /tmp/trace
 }
@@ -115,8 +116,9 @@ match args:
         for key, value in data.items():
             if key.startswith(name + "."):
                 print(f"{key}='{value}'")
-    case ["commit", _]:
-        pass
+    case ["commit", name]:
+        with Path("/tmp/commits").open("a") as trace:
+            trace.write(name + "\n")
     case _:
         sys.exit(1)
 """
@@ -234,6 +236,64 @@ grep -qx 'MCUD_STANDALONE_PRESET_RPC=1' /tmp/mcud-standalone-preset-rpc
 test ! -e /tmp/mcud-event-status
 test ! -e /tmp/mcud-palette-push
 printf '%s\n' 'standalone first boot: local service registers; no MA renderer start'
+
+# Auto boots on MA, switches only after sustained loss/return and idle, and
+# never enables housekeeping services or commits its temporary UCI state.
+uci -q set profile.main.auto=1
+enable_all
+/etc/init.d/rcS S boot
+test "$(uci -q get profile.main.mode)" = smarthome
+reject '^start (librespot|uhttpd|cron)$' /tmp/trace
+. /profile-auto
+reachable=0
+active=0
+ma_reachable() { test "$reachable" = 1; }
+idle() { test "$active" = 0; }
+pending=""
+since=0
+rm -f /tmp/commits
+: > /tmp/trace
+step 100
+step 219
+test -e /tmp/running-squeezelite
+step 220
+test ! -e /tmp/running-squeezelite
+test -e /tmp/running-librespot
+test "$(head -n 1 /tmp/trace)" = 'stop squeezelite'
+reject '^start (uhttpd|cron)$' /tmp/trace
+test -L /etc/rc.d/S15squeezelite
+test ! -e /etc/rc.d/S90librespot
+reachable=1
+step 221
+reachable=0
+step 250
+reachable=1
+step 260
+step 319
+test -e /tmp/running-librespot
+active=1
+step 320
+test -e /tmp/running-librespot
+active=0
+: > /tmp/trace
+step 321
+test ! -e /tmp/running-librespot
+test -e /tmp/running-squeezelite
+test "$(grep -n '^stop librespot$' /tmp/trace | cut -d: -f1)" -lt \
+     "$(grep -n '^start squeezelite$' /tmp/trace | cut -d: -f1)"
+test ! -e /tmp/commits
+# A failed renderer stop leaves the old mode selected and never starts a rival.
+reachable=0
+step 400
+: > /tmp/refuse-stop-squeezelite
+: > /tmp/trace
+if step 520; then exit 1; fi
+test "$(uci -q get profile.main.mode)" = smarthome
+test -e /tmp/running-squeezelite
+reject '^start librespot$' /tmp/trace
+rm -f /tmp/refuse-stop-squeezelite
+printf '%s\n' 'Auto: hysteresis, idle gate, renderer exclusion, failed-stop recovery, housekeeping isolation, RAM-only transitions'
+
 """
 
 
@@ -329,6 +389,8 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         ("mpd", "93"),
         ("upmpdcli", "94"),
         ("shairport-sync", "99"),
+        ("uhttpd", "94"),
+        ("cron", "93"),
     ):
         put(
             etc / "init.d" / name,
@@ -355,6 +417,7 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         executable=True,
     )
     put(tmp / "boot-test", REPLAY)
+    shutil.copy2(REPO / "files/usr/bin/profile-auto", tmp / "profile-auto")
 
     cmd = [
         "bwrap",
@@ -410,6 +473,7 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         ("uci", "/usr/bin/uci"),
         ("librespot", "/usr/bin/librespot"),
         ("boot-test", "/test"),
+        ("profile-auto", "/profile-auto"),
     ):
         cmd += ["--ro-bind", str(tmp / name), destination]
     subprocess.run(

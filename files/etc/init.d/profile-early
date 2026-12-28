@@ -1,4 +1,6 @@
 #!/bin/sh /etc/rc.common
+# Reason: OpenWrt ash supports local variables.
+# shellcheck disable=SC3043
 # shellcheck shell=dash
 
 # UCI defaults have run at S10. Remove off-profile links before rcS reaches
@@ -6,7 +8,8 @@
 # The shell rcS checks each expanded path before executing it. OpenWrt procd's
 # cached boot queue also executes those paths by name later. Unlinking the old
 # names works on the first boot; creating new names would not dispatch them.
-# shellcheck disable=SC2034 # Read by rc.common.
+# Reason: rc.common reads service metadata.
+# shellcheck disable=SC2034
 START=11
 
 boot() {
@@ -14,14 +17,19 @@ boot() {
 
 	config_load profile
 	config_get mode main mode ""
+	# Always start Auto with the MA path; the monitor waits before fallback.
+	if [ "$(uci -q get profile.main.auto)" = 1 ]; then
+		mode=smarthome
+		uci -q set profile.main.mode=smarthome
+	fi
 	case "$mode" in
-		smarthome) config_get disabled main disable "" ;;
-		standalone) disabled=squeezelite ;;
-		*) return 0 ;;
+	smarthome) config_get disabled main disable "" ;;
+	standalone) disabled=squeezelite ;;
+	*) return 0 ;;
 	esac
 	for service in $disabled; do
 		case "$service" in
-			''|.*|*[!A-Za-z0-9_.-]*) continue ;;
+		'' | .* | *[!A-Za-z0-9_.-]*) continue ;;
 		esac
 		[ -x "/etc/init.d/$service" ] && "/etc/init.d/$service" disable
 	done

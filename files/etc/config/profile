@@ -7,6 +7,8 @@
 #   uci commit profile; /etc/init.d/profile start
 config profile 'main'
 	option mode 'smarthome'
+	# Runtime fallback after 120 s without MA; return after 60 s, only when idle.
+	option auto '0'
 
 	# What smarthome stops and disables, and standalone puts back, in that
 	# order - shairport-sync needs dbus and avahi up before it starts. Add

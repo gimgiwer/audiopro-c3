@@ -46,13 +46,8 @@ service -> softvol (per input) -> softvol "Master" -> dmix -> hw:0,0
         -> ralink-i2s (master) -> GDMA -> PCM5102A DAC
 ```
 
-* dmix runs 44100 Hz S16_LE, `period_size 1024`, `buffer_size 16384` — a 371 ms
-  ring. That is deliberately generous: `AlsaSink` in librespot is synchronous, so
-  decode and output share one thread and the ring is the only slack there is.
-* One `Master` control spans −60…0 dB over 1001 steps. The steps are that fine on
-  purpose: librespot polls the control every second and reads anything bigger than
-  0.6 % of the range as somebody else moving the knob, so a coarse control walks
-  itself down.
+* The I²S path uses a 44.1 kHz dmix buffer of 6144 frames in six 1024-frame periods. This is roughly 139 ms of buffer capacity. The playback delay also depends on the source and network path.
+* `Master` spans −40 to 0 dB over 1001 steps, with digital silence at zero.
 * The eight per-input controls (`Spotify`, `AirPlay`, `Squeeze`, `Slimproto`,
   `Music`, `TTS`, `Alarm`, `Timer`) sit in front of it and are what you duck for
   notifications. `Slimproto` is the one Music Assistant moves; it spans −23…0 dB
@@ -157,37 +152,20 @@ Set your own network from the web UI or `uci`.
 
 ### Service profile
 
-Which of the speaker's own services run is one switch:
+Select the audio services with the profile setting:
 
 ```sh
+uci set profile.main.auto='0'
 uci set profile.main.mode='smarthome'    # or 'standalone'
 uci commit profile
-/etc/init.d/profile start
+/etc/init.d/profile restart
 ```
 
-`standalone` enables the local Spotify Connect, AirPlay and UPnP/DLNA services
-and stops Squeezelite. `smarthome` uses Squeezelite for Music Assistant and stops
-everything in the `list disable` of `/etc/config/profile`, including those local
-renderers, D-Bus and Avahi. The early boot gate removes the inactive profile's
-start links before any renderer starts, including on the first boot of a fresh
-image. The late profile service reconciles settings, and explicit profile
-switches stop the old renderer before enabling the other path.
+`standalone` runs Spotify Connect, AirPlay and UPnP/DLNA locally and stops Squeezelite. `smarthome` runs Squeezelite for Music Assistant and disables the services listed in `/etc/config/profile`, including the local receivers, D-Bus and Avahi. The boot script disables the alternate renderer before audio services start. A manual switch stops the old renderer before starting the new one.
 
-The reason is the volume. Every source owns a fader in front of `Master`, so a
-phone that reaches librespot or AirPlay directly moves a level Music Assistant
-knows nothing about, and the front panel, the HA slider and the MA slider then
-show three different numbers. With those two gone there is exactly one fader
-being moved, and the profile also sets mcud's `ma_owns_volume`, which keeps the
-front-panel keys on MA's own fader even while its player is idle. The price:
-no direct Spotify Connect and no AirPlay (MA still streams Spotify over
-slimproto), and `audiopro.local` stops resolving with avahi off.
+Set `profile.main.auto='1'`, commit the setting and restart `profile` to let the speaker switch on its own. It starts in Smart Home and falls back to Standalone after 120 seconds without a Music Assistant CLI response. It returns after 60 seconds of stable responses. The switch waits for idle Wi-Fi playback. It updates the running configuration in RAM and leaves auxiliary services, such as the web UI and cron, disabled in the fallback.
 
-Each service gets both of its switches flipped — the `/etc/rc.d` symlink and the
-service's own uci `enabled` flag — because an `enable` from anywhere else would
-otherwise bring it back on the next boot. `/etc/init.d/boot-order` reads the same
-list and skips those services instead of starting them for `profile` to stop
-again. Keep the list in dependency order: `standalone` starts it front to back,
-and shairport-sync needs dbus and avahi already up.
+In Smart Home, Music Assistant owns the Wi-Fi volume even while idle. Standalone still has separate Spotify and AirPlay gain controls. The Rust daemon uses the same 0–100 scale and key step in both profiles. AirPlay discovery and `audiopro.local` require Avahi.
 
 ### Home Assistant
 
