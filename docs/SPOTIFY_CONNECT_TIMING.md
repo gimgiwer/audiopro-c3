@@ -9,7 +9,15 @@ With Music Assistant 2.11.3, the median measured delay through Soloist's PulseAu
 ## What can be changed
 
 - The commercial Spotify eSDK accepts a renderer position. Soloist's public WebSocket API exposes playback position for observation and `seek` for moving the audio. It has no command to report C3 renderer timing to Spotify. Changing the position displayed by Music Assistant alone cannot adjust the phone's lyrics. [Spotify Soloist API](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api#websocket-commands)
-- For the next measurement, compare the Slimproto stream and output buffer occupancy with the server capture delay while keeping the DMA settings fixed. Measure occupancy during playback. Capacity describes how much audio a buffer can hold.
+- Standalone uses librespot directly on the C3. Its Spotify position comes from the decoder and the player clock. Reporting the rendered position there would require accounting for the ALSA queue, including after a seek or an underrun. This change would apply to the Standalone endpoint.
+
+## What the buffer tests show
+
+Music Assistant's 500 ms initial burst permits sending available audio ahead of realtime. For a live Spotify stream, Squeezelite starts decoding after receiving 64 KiB, then waits for enough decoded frames. The ALSA backend sets its startup floor to twice the negotiated buffer size, or 6144 frames if ALSA accepts the requested 3072. The actual delay depends on how fast those queues fill and how much audio remains queued once playback starts. [Music Assistant live source pacing](https://github.com/music-assistant/server/blob/2.11.3/music_assistant/controllers/streams/audio.py#L5315)
+
+In a QEMU test with a simulated ALSA startup floor, about 44 ms elapsed from the first synthetic HTTP audio frames to Squeezelite's stdout with the 500 ms burst allowance. Halving the input threshold from 64 KiB to 32 KiB produced the same result within a few milliseconds. With a 150 ms burst, a 32 KiB threshold and a 165 ms interruption in delivery, the test lost 2048 frames (about 46 ms at 44.1 kHz).
+
+In a separate FIFO-only test on the MA server, targets of 120, 160 and 200 ms produced gaps during synthetic writer stalls. The 280 ms target passed that run. During user-started playback, measure Slimproto buffer occupancy alongside the PulseAudio queues to identify which part of the path still has headroom.
 
 ## Keep crossfade enabled
 
