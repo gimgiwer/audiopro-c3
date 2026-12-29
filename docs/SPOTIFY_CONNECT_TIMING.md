@@ -27,6 +27,8 @@ The direct C3 stream on MA 2.11.3 sent packed stereo PCM at 44.1 kHz and 24 bits
 
 With the 280 ms Pulse target and 8 KiB FIFO, 76 active samples gave a median capture queue of 302 ms. The two speaker queues together held a median of 627 ms across 155 active reports after startup, then 580 ms across 45 reports between 394 and 438 seconds. Pairing each server reading with the nearest active speaker report within 550 ms gave 74 pairs. Their combined queue ranged from 780 to 1022 ms, with a median of 906 ms. These counters exclude the hardware output and cannot establish the offset between a lyric highlight and the audible word.
 
+For a continuous PCM stream starting at byte zero, `received_bytes / 264.6 - elapsed_ms` also includes the time Squeezelite reports waiting at its output device. On the same 74 pairs, this gave a combined estimate of 962 ms median and 1046 ms at the 95th percentile, including PulseAudio. The residual beyond the two speaker queues had a median of 59 ms. This estimate already includes those queues. Discard samples spanning a seek, playback restart, format change or counter reset.
+
 The ALSA stream kept the same start timestamp and advanced in all 154 active one-second samples. The panel daemon, Music Assistant and Soloist agreed on 6% volume.
 
 An isolated PulseAudio and FFmpeg test on the MA server compared synthetic frame markers under writer stalls of up to 180 ms. A 400 ms initial read allowance introduced gaps in two late-reader runs. At 450 ms, all eight runs with 512- and 1024-frame writes delivered continuous markers. When the FIFO reader opened before the writer, the first marker arrived 4–95 ms earlier than at 500 ms. Late readers saw little benefit.
