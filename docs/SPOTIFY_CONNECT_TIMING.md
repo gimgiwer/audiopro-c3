@@ -17,7 +17,11 @@ Music Assistant's 500 ms initial burst permits sending available audio ahead of 
 
 In a QEMU test with a simulated ALSA startup floor, about 44 ms elapsed from the first synthetic HTTP audio frames to Squeezelite's stdout with the 500 ms burst allowance. Halving the input threshold from 64 KiB to 32 KiB produced the same result within a few milliseconds. With a 150 ms burst, a 32 KiB threshold and a 165 ms interruption in delivery, the test lost 2048 frames (about 46 ms at 44.1 kHz).
 
+On the MA 2.11.3 server, an isolated test fed the installed FFmpeg output stage 20 ms blocks of synthetic PCM. FLAC and WAV both took about 41 ms median from block delivery to encoded bytes during steady output, with peaks near 102 ms. Reducing the FLAC block size from 4096 to 1024 samples and removing the encoder's realtime pacing each made less than 2 ms difference to the median. On the highly compressible test signal, FLAC did not produce 64 KiB in 1.8 s. The startup byte threshold therefore depends on the codec and content.
+
 In FIFO-only tests on the MA server, PulseAudio targets below 280 ms gave longer gaps with 190–200 ms interruptions in the synthetic writer. With the target held at 280 ms, an 8 KiB FIFO reduced median server queue time by 12–35 ms compared with 16 KiB. Both FIFO sizes preserved the frame sequence in the tests with writer gaps up to 180 ms, and in the separate tests with a deliberately interrupted reader. Under 190–200 ms writer interruptions with FFmpeg reading, both sizes could insert silence and the result varied with the phase of the interruption. During user-started playback, measure Slimproto buffer occupancy alongside the PulseAudio queues to identify which part of the path still has headroom.
+
+In active Slimproto `STAT` reports, divide `output_buffer_fullness` by 352.8 to get milliseconds of decoded stereo audio at 44.1 kHz. The input buffer reports compressed bytes on FLAC streams and needs a separate time measurement. Squeezelite already subtracts its ALSA delay when calculating elapsed playback time.
 
 ## Keep crossfade enabled
 
