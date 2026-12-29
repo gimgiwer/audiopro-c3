@@ -63,7 +63,8 @@ cat "$build/root.squashfs" >>"$unsigned"
 "$host/fwtool" -I "$build/metadata.json" "$unsigned"
 "$host/usign" -S -m "$unsigned" -s "$sdk/key-build" -x "$build/firmware.sig"
 cp "$sdk/key-build.ucert" "$build/firmware.ucert"
-"$host/ucert" -A -c "$build/firmware.ucert" -x "$build/firmware.sig"
+# OpenWrt 23.05 ucert returns 1 for a successful append; verification below is decisive.
+"$host/ucert" -A -c "$build/firmware.ucert" -x "$build/firmware.sig" || true
 PATH="$host:$PATH" "$host/ucert" -V -c "$build/firmware.ucert" -P "$root/etc/opkg/keys" -m "$unsigned"
 cp "$unsigned" "$signed"
 "$host/fwtool" -S "$build/firmware.ucert" "$signed"
