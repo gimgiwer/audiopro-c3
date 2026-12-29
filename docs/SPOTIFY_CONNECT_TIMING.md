@@ -31,7 +31,11 @@ For a continuous PCM stream starting at byte zero, `received_bytes / 264.6 - ela
 
 The ALSA stream kept the same start timestamp and advanced in all 154 active one-second samples. The panel daemon, Music Assistant and Soloist agreed on 6% volume.
 
-An isolated PulseAudio and FFmpeg test on the MA server compared synthetic frame markers under writer stalls of up to 180 ms. A 400 ms initial read allowance introduced gaps in two late-reader runs. At 450 ms, all eight runs with 512- and 1024-frame writes delivered continuous markers. When the FIFO reader opened before the writer, the first marker arrived 4–95 ms earlier than at 500 ms. Late readers saw little benefit.
+An isolated PulseAudio and FFmpeg test on the MA server compared synthetic frame markers under writer stalls of up to 180 ms. A 400 ms initial read allowance introduced gaps in two late-reader runs. At 450 ms, all eight runs with 512- and 1024-frame writes delivered continuous markers in that single-stage test. When the FIFO reader opened before the writer, the first marker arrived 4–95 ms earlier than at 500 ms. Late readers saw little benefit.
+
+A second test used both MA FFmpeg stages, with 20 ms PCM chunks between them and 24-bit WAV output. When the reader started about 250 ms before the writer, the output contained 859 ms of leading silence at 450 ms read-ahead and 673 ms at 250 ms. When the reader started about 110 ms after the writer, both settings produced 23 ms of leading silence. These figures describe a synthetic producer and a private capture sink.
+
+Both settings could insert silence between markers during the 180 ms stall tests. At 250 ms read-ahead, one run with 256-frame writes inserted 1536 silent frames. At 450 ms, a run with 1024-frame writes inserted 12800. The marker sequence was intact in both cases. A shorter read-ahead alone does not guarantee a shorter queue or uninterrupted playback. These tests have no physical audio output.
 
 The 2.11.3 patch selects 450 ms only for the direct C3 when Soloist reports an active, buffering session as MA resolves the source. This snapshot precedes the FIFO open. It cannot guarantee that the producer will still be buffering when FFmpeg reads its first block. The effect on live lyrics needs a separate listening check.
 
