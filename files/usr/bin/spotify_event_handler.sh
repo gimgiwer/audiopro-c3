@@ -35,7 +35,7 @@ case "$PLAYER_EVENT" in
     playing|start)
         # With the C3 mixer, playback events must respect the shared mute.
         mixer=$(uci -q get librespot.main.mixer)
-        if [ "${mixer:-alsa}" = alsa ]; then
+        if [ "$mixer" != c3 ]; then
             ubus call mcud set_mute '{"mute": 0}' 2>/dev/null || true
         fi
         /usr/bin/audio_arbiter.sh spotify &

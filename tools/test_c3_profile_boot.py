@@ -314,13 +314,12 @@ unset -f ubus jsonfilter
 uci -q set librespot.main.mixer=c3
 PLAYER_EVENT=playing /usr/bin/spotify_event_handler.sh
 reject '^set_mute$' /tmp/spotify-mute
-uci -q set librespot.main.mixer=alsa
-PLAYER_EVENT=playing /usr/bin/spotify_event_handler.sh
-grep -qx 'set_mute' /tmp/spotify-mute
-: > /tmp/spotify-mute
-uci -q set librespot.main.mixer=
-PLAYER_EVENT=start /usr/bin/spotify_event_handler.sh
-grep -qx 'set_mute' /tmp/spotify-mute
+for mixer in alsa softvol ''; do
+    : > /tmp/spotify-mute
+    uci -q set "librespot.main.mixer=$mixer"
+    PLAYER_EVENT=start /usr/bin/spotify_event_handler.sh
+    grep -qx 'set_mute' /tmp/spotify-mute
+done
 uci -q set librespot.main.mixer=c3
 reachable=0
 active=0
