@@ -78,6 +78,11 @@ idle() {
 	[ "$seen" = 1 ]
 }
 
+auto_mode_is() {
+	[ "$(uci -q get profile.main.auto)" = 1 ] &&
+		[ "$(uci -q get profile.main.mode)" = "$1" ]
+}
+
 step() {
 	local desired delay mode
 	mode="$(uci -q get profile.main.mode)"
@@ -99,10 +104,18 @@ step() {
 	fi
 	[ "$(($1 - since))" -ge "$delay" ] || return 0
 	idle || return 0
+	# Network and idle probes can outlast a manual profile change.
+	if ! auto_mode_is "$mode"; then
+		pending=""
+		return 0
+	fi
 	uci -q set "profile.main.mode=$desired" || return 1
 	if ! /etc/init.d/profile apply; then
-		uci -q set "profile.main.mode=$mode"
-		/etc/init.d/profile apply
+		if auto_mode_is "$desired"; then
+			uci -q set "profile.main.mode=$mode" && /etc/init.d/profile apply
+		else
+			pending=""
+		fi
 		return 1
 	fi
 	pending=""

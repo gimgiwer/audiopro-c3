@@ -56,6 +56,11 @@ procd_running() {
 }
 procd_lock() { :; }
 procd_kill() {
+    if [ -f "/tmp/manual-profile-on-stop-$1" ]; then
+        uci -q set profile.main.auto=0
+        uci -q set profile.main.mode=standalone
+        return 1
+    fi
     test ! -f "/tmp/refuse-stop-$1" || return 1
     if [ -f "/tmp/async-stop-$1" ]; then
         : >"/tmp/stopping-$1"
@@ -371,6 +376,29 @@ test "$(uci -q get profile.main.mode)" = smarthome
 test -e /tmp/running-squeezelite
 reject '^start librespot$' /tmp/trace
 rm -f /tmp/refuse-stop-squeezelite
+
+# A manual choice made while Auto waits for the idle check wins the race.
+pending=""
+step 600
+idle() { uci -q set profile.main.auto=0; }
+: > /tmp/trace
+step 720
+test "$(uci -q get profile.main.mode)" = smarthome || {
+    echo 'Auto switched after being disabled during the idle check' >&2
+    exit 1
+}
+test -e /tmp/running-squeezelite
+test ! -s /tmp/trace
+uci -q set profile.main.auto=1
+idle() { return 0; }
+step 800
+: > /tmp/manual-profile-on-stop-squeezelite
+if step 920; then exit 1; fi
+test "$(uci -q get profile.main.auto)" = 0
+test "$(uci -q get profile.main.mode)" = standalone || {
+    echo 'Auto rollback overwrote the manual profile choice' >&2
+    exit 1
+}
 printf '%s\n' 'Auto: hysteresis, idle gate, renderer exclusion, failed-stop recovery, housekeeping isolation, RAM-only transitions'
 
 """
