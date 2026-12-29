@@ -3,6 +3,7 @@ use std::borrow::Cow;
 const DEBOUNCE_MS: u64 = 120;
 const VOL_ECHO_MS: u64 = 400;
 const VOL_DEFER_MS: u64 = 1500;
+const VOL_COLD_SETTLE_MS: u64 = 5000;
 const VOL_STEP: i32 = 2;
 const VOL_KEY_MAX_DELTA: i32 = 10;
 const BAT_LOW: i32 = 15;
@@ -275,6 +276,7 @@ pub(crate) struct Panel {
     counter: Option<i32>,
     pre_tx_counter: Option<i32>,
     last_vol_tx: Option<u64>,
+    cold_volume_start: Option<u64>,
     last_panel_vol: Option<u64>,
     last_key: Option<u64>,
     last_toggle: Option<u64>,
@@ -293,6 +295,7 @@ impl Default for Panel {
             counter: None,
             pre_tx_counter: None,
             last_vol_tx: None,
+            cold_volume_start: None,
             last_panel_vol: None,
             last_key: None,
             last_toggle: None,
@@ -362,9 +365,18 @@ impl Panel {
         Some(even)
     }
 
+    pub(crate) fn defer_cold_volume_sync(&mut self, now_ms: u64) {
+        self.cold_volume_start = Some(now_ms);
+    }
+
     pub(crate) fn volume_sync_delay(&self, now_ms: u64) -> u64 {
-        self.last_panel_vol
-            .map_or(0, |t| VOL_DEFER_MS.saturating_sub(now_ms.saturating_sub(t)))
+        let panel = self
+            .last_panel_vol
+            .map_or(0, |t| VOL_DEFER_MS.saturating_sub(now_ms.saturating_sub(t)));
+        let boot = self.cold_volume_start.map_or(0, |t| {
+            VOL_COLD_SETTLE_MS.saturating_sub(now_ms.saturating_sub(t))
+        });
+        panel.max(boot)
     }
 
     pub(crate) fn frame(
@@ -491,6 +503,10 @@ impl Panel {
             return;
         }
         let old = self.counter.replace(level);
+        // The cold handshake can restore the panel's own volume after the first echo.
+        if within(self.cold_volume_start, now, VOL_COLD_SETTLE_MS) {
+            return;
+        }
         let delta = old.map_or(0, |old| level - old);
 
         // A large jump is the MCU restoring another source's own stored level.

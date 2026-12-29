@@ -214,6 +214,25 @@ fn fresh_wifi_requires_plm_on_each_uart_connection() {
 }
 
 #[test]
+fn cold_start_volume_restore_is_not_a_button_press() {
+    use Action::*;
+    let mut r = Replay::new();
+    assert_eq!(r.panel.sync_volume(56, 600, false), Some(56));
+    r.panel.defer_cold_volume_sync(600);
+    r.expect(1200, "MCU+VOL+056", &[]);
+    r.expect(2700, "MCU+VOL+050", &[]);
+    r.expect(3700, "MCU+VOL+050", &[]);
+    assert_eq!(r.panel.volume_sync_delay(5599), 1);
+    assert_eq!(r.panel.volume_sync_delay(5600), 0);
+    assert_eq!(r.panel.sync_volume(56, 5600, false), Some(56));
+    r.expect(
+        6100,
+        "MCU+VOL+054",
+        &[Activity, AdjustVolume(-1), Button(super::Button::VolDown)],
+    );
+}
+
+#[test]
 fn volume_counter_echo_defer_and_large_jumps() {
     use Action::*;
     let mut r = Replay::new();

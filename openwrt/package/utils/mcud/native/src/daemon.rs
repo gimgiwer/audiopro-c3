@@ -266,7 +266,8 @@ impl Daemon {
         const STEP: Duration = Duration::from_millis(100);
         // A userspace restart keeps the live state in tmpfs. The cold handshake
         // makes the already-running MCU restore its own volume and input.
-        if read_state(LIVE_VOLUME_FILE).is_err() {
+        let cold = read_state(LIVE_VOLUME_FILE).is_err();
+        if cold {
             for command in [
                 b"AXX+MCU+RDY\n".as_slice(),
                 b"AXX+POW+000\n",
@@ -293,7 +294,12 @@ impl Daemon {
         });
         self.sync_playback_to_mcu(false, false);
         self.write_live_volume();
-        self.sync_volume(Instant::now());
+        let now = Instant::now();
+        self.sync_volume(now);
+        if cold {
+            self.panel.defer_cold_volume_sync(self.clock(now));
+            self.sync_volume(now);
+        }
         self.tx(b"AXX+MCU+VER\nAXX+BAT+GET\nAXX+PLM+GET\n");
     }
 
