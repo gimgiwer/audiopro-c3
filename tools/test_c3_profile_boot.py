@@ -274,6 +274,42 @@ fi
 slim_available=1
 ma_reachable || exit 1
 unset -f nc
+# A lost MA connection can leave the last track in RAM after a daemon crash.
+ubus() { printf '%s\n' "$snapshot"; }
+jsonfilter() {
+    python3 -c 'import json, sys
+if sys.argv[1] == "-s":
+    data = json.loads(sys.argv[2])
+else:
+    with open(sys.argv[2]) as cache:
+        data = json.load(cache)
+value = data.get(sys.argv[4][2:], "")
+print(str(value).lower() if isinstance(value, bool) else value)' "$@"
+}
+snapshot='{"source":"wifi","playing":false,"ma_connected":false}'
+echo closed > /tmp/pcm-status
+echo '{"source":"squeeze","playing":true}' >/tmp/audiopro_meta.json
+idle || { echo 'disconnected MA metadata blocked idle fallback' >&2; exit 1; }
+echo 'state: RUNNING' >/tmp/pcm-status
+if idle; then exit 1; fi
+echo closed >/tmp/pcm-status
+snapshot='{"source":"wifi","playing":false,"ma_connected":true}'
+if idle; then exit 1; fi
+uci -q set profile.main.mode=standalone
+idle || { echo 'stale MA metadata blocked return to Smart Home' >&2; exit 1; }
+echo '{"source":"spotify","playing":true}' >/tmp/audiopro_meta.json
+if idle; then exit 1; fi
+uci -q set profile.main.mode=smarthome
+echo '{"source":"squeeze","playing":true}' >/tmp/audiopro_meta.json
+snapshot='{"source":"wifi","playing":true,"ma_connected":false}'
+if idle; then exit 1; fi
+snapshot='{"source":"wifi","playing":false,"ma_connected":false}'
+echo '{"source":"spotify","playing":true}' >/tmp/audiopro_meta.json
+if idle; then exit 1; fi
+rm -f /tmp/audiopro_meta.json
+snapshot='{"source":"wifi"}'
+if idle; then exit 1; fi
+unset -f ubus jsonfilter
 reachable=0
 active=0
 ma_reachable() { test "$reachable" = 1; }
@@ -449,7 +485,11 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         executable=True,
     )
     put(tmp / "boot-test", REPLAY)
-    shutil.copy2(REPO / "files/usr/bin/profile-auto", tmp / "profile-auto")
+    probe = (REPO / "files/usr/bin/profile-auto").read_text()
+    put(
+        tmp / "profile-auto",
+        probe.replace("/proc/asound/card*/pcm*p/sub*/status", "/tmp/pcm-status"),
+    )
 
     cmd = [
         "bwrap",

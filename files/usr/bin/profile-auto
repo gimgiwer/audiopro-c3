@@ -60,9 +60,15 @@ idle() {
 	status="$(ubus -t 2 call mcud status 2>/dev/null)" || return 1
 	source="$(jsonfilter -s "$status" -e '@.source')"
 	[ "$source" = wifi ] || return 1
-	[ "$(jsonfilter -s "$status" -e '@.playing')" = true ] && return 1
-	if [ -r /tmp/audiopro_meta.json ]; then
-		grep -Eq '"playing"[[:space:]]*:[[:space:]]*true' /tmp/audiopro_meta.json && return 1
+	[ "$(jsonfilter -s "$status" -e '@.playing')" = false ] || return 1
+	if grep -Eq '"playing"[[:space:]]*:[[:space:]]*true' /tmp/audiopro_meta.json 2>/dev/null; then
+		# A daemon crash can leave the last MA track in the shared cache.
+		[ "$(jsonfilter -i /tmp/audiopro_meta.json -e '@.source')" = squeeze ] || return 1
+		case "$(uci -q get profile.main.mode)" in
+		standalone) ;; # The Squeezelite service is stopped in this profile.
+		smarthome) [ "$(jsonfilter -s "$status" -e '@.ma_connected')" = false ] || return 1 ;;
+		*) return 1 ;;
+		esac
 	fi
 	for file in /proc/asound/card*/pcm*p/sub*/status; do
 		[ -r "$file" ] || continue
