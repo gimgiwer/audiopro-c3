@@ -16,13 +16,13 @@ EXAMPLE_ID = "02:00:00:00:00:57"
 PATCH = Path(__file__).with_suffix(".patch")
 BACKUP_SUFFIX = ".c3-volume-2112-stock"
 PULSE_CAPTURE = Path("music_assistant/helpers/pulse_capture.py")
+SPOTIFY_PROVIDER = Path("music_assistant/providers/spotify_connect/provider.py")
+PREVIOUS_PROVIDER = "33f3a017d209ba0e27028d7be60b3212e3d98ebfbdf0e61c527129fd79f7acc6"
 STOCK = {
     Path(
         "music_assistant/providers/squeezelite/provider.py"
     ): "ec77e316c89720a4039fea885c9a9a9eb2ce95db45c3056b50be8b4107fc5720",
-    Path(
-        "music_assistant/providers/spotify_connect/provider.py"
-    ): "0c214984d7a5d9d48da461b50b3387406b1620115243e5d0c65519f3ced4145d",
+    SPOTIFY_PROVIDER: "0c214984d7a5d9d48da461b50b3387406b1620115243e5d0c65519f3ced4145d",
     Path(
         "music_assistant/providers/spotify_connect/soloist/backend.py"
     ): "82e44a92b616922c3f2974fe70fbf3800490e404b6952fc2b0c42938160ce15a",
@@ -193,8 +193,18 @@ def install(
         if not path.resolve().is_relative_to(root):
             raise ValueError("source resolves outside the package root")
         current = read_regular(path)
+        backup = path.with_name(path.name + BACKUP_SUFFIX)
         if digest(current) == stock[relative]:
             kind, original = "stock", current
+        elif (
+            relative == SPOTIFY_PROVIDER
+            and configured_id.encode() in current
+            and digest(current.replace(configured_id.encode(), EXAMPLE_ID.encode()))
+            == PREVIOUS_PROVIDER
+        ):
+            kind, original = "previous", read_regular(backup)
+            if digest(original) != stock[relative]:
+                raise ValueError(f"backup drift: {relative}")
         else:
             for variant in (hunks, *previous_hunks):
                 try:
@@ -211,13 +221,12 @@ def install(
         compile(candidate, str(relative), "exec")
         if current not in (original, candidate) and kind != "previous":
             raise ValueError(f"unexpected patched source: {relative}")
-        backup = path.with_name(path.name + BACKUP_SUFFIX)
         if backup.exists() or backup.is_symlink():
             if read_regular(backup) != original:
                 raise ValueError(f"backup drift: {relative}")
         elif action == "--apply":
             backups[backup] = original
-        if kind == "patched":
+        if kind == "patched" or (kind == "previous" and relative == SPOTIFY_PROVIDER):
             patched.add(relative)
         files[path] = current, original if action == "--rollback" else candidate
         print(f"{kind}: {relative} {digest(current)}")
@@ -229,7 +238,7 @@ def install(
     ):
         raise ValueError("partial installation; restore it with --rollback")
     if action == "--check":
-        return 0 if patched == STOCK.keys() else 1
+        return 0 if all(before == after for before, after in files.values()) else 1
     for backup, original in backups.items():
         with backup.open("xb") as file:
             file.write(original)

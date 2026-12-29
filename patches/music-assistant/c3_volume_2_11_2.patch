@@ -96,13 +96,14 @@
  from contextlib import suppress
  from dataclasses import dataclass, field
  from functools import partial
-@@ -194,6 +195,9 @@
+@@ -194,6 +195,10 @@
      pending_release_task: asyncio.Task[None] | None = None
      last_session_active_time: float = 0
      last_volume_sent: int | None = None
 +    c3_volume_echoes: deque[tuple[int, float]] = field(
 +        default_factory=lambda: deque(maxlen=16)
 +    )
++    c3_volume_confirmed: bool = False
      # Last context/track URIs seen on the event stream. Used to take playback
      # back (make ourselves the active Spotify device) when the user switched
      # the active device away in the Spotify app and then presses play in MA.
@@ -165,21 +166,47 @@
          daemon.active_session_id = None
          daemon.set_playing(False)
          # a re-sync still running would wait for audio the ended session no longer sends
-@@ -1469,6 +1478,13 @@
+@@ -1303,5 +1325,7 @@
+         if event.type is BackendEventType.SESSION_ACTIVE:
+             daemon.spotify_session_active = True
+             daemon.last_session_active_time = time.time()
++            daemon.c3_volume_confirmed = False
++            daemon.c3_volume_echoes.clear()
+             # A (re)activation supersedes any deferred play_media from a previous
+             # session. Reconcile afterwards because 'playing' or 'buffering' may arrive first.
+@@ -1469,6 +1493,18 @@
          :param daemon: The daemon the volume change originates from.
          :param volume: The reported volume as a 0-100 percentage.
          """
-+        if daemon.player_id == "02:00:00:00:00:57" and daemon.in_use_by_player == daemon.player_id:
++        direct_c3 = (
++            daemon.player_id == "02:00:00:00:00:57" and daemon.in_use_by_player == daemon.player_id
++        )
++        if direct_c3:
 +            now = time.monotonic()
 +            while daemon.c3_volume_echoes and daemon.c3_volume_echoes[0][1] <= now:
 +                daemon.c3_volume_echoes.popleft()
 +            if ack := next((x for x in daemon.c3_volume_echoes if x[0] == volume), None):
 +                daemon.c3_volume_echoes.remove(ack)
++                if volume == daemon.last_volume_sent:
++                    daemon.c3_volume_confirmed = True
 +                return
          # Ignore our own echo: the backend emits a 'volume' event for the value we
          # just pushed in on_volume_change; re-applying it would ping-pong.
          if volume == daemon.last_volume_sent:
-@@ -1527,6 +1543,16 @@
+@@ -1476,5 +1512,11 @@
+         # Ignore the volume the backend reports right after a session becomes
+         # active — the player's own volume should win in that window.
+-        if time.time() - daemon.last_session_active_time < INITIAL_VOLUME_GRACE_S:
++        # Once the speaker level is confirmed, let the phone turn it down immediately.
++        if time.time() - daemon.last_session_active_time < INITIAL_VOLUME_GRACE_S and not (
++            direct_c3
++            and daemon.c3_volume_confirmed
++            and daemon.last_volume_sent is not None
++            and volume < daemon.last_volume_sent
++        ):
+             self.logger.debug("Ignoring initial volume_changed event after session active")
+             return
+@@ -1527,6 +1569,16 @@
          :param volume: Volume percentage to send.
          :raises Exception: If the request to the backend fails.
          """
@@ -196,7 +223,7 @@
          previous_volume = daemon.last_volume_sent
          # Record BEFORE the call: the backend echoes a 'volume' event back, and
          # that echo can arrive over the event stream while we're still awaiting
-@@ -1536,6 +1562,9 @@
+@@ -1536,6 +1588,9 @@
          try:
              await daemon.backend.set_volume(volume)
          except Exception:

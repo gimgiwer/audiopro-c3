@@ -99,7 +99,7 @@ def rig(stock: Path, source: Path, player_id: str = C3) -> NS:
         "cast": cast,
         "SqueezelitePlayer": object,
         "VOLUME_MODE_SYNC_SPOTIFY": "sync_spotify",
-        "INITIAL_VOLUME_GRACE_S": 2,
+        "INITIAL_VOLUME_GRACE_S": 3,
         "BackendEventType": NS(VOLUME="volume"),
         "PlayerType": NS(GROUP="group"),
         "PlayerLockPurpose": NS(VOLUME="volume"),
@@ -199,6 +199,7 @@ def rig(stock: Path, source: Path, player_id: str = C3) -> NS:
         last_volume_sent=25,
         last_session_active_time=0,
         c3_volume_echoes=deque(maxlen=16),
+        c3_volume_confirmed=False,
     )
     spotify._daemons = {player_id: daemon}
     backend._sink_prefix = "spotify_connect_" + player_id.replace(":", "_")
@@ -255,6 +256,32 @@ def test_panel_volume_reaches_spotify_and_native_player(sources):
             await panel(rig(stock, stock), 30)
 
     asyncio.run(exercise())
+
+
+def test_phone_can_lower_confirmed_direct_volume_during_connect(sources):
+    stock, candidate = sources
+
+    async def exercise(player_id):
+        state = rig(stock, candidate, player_id)
+        state.daemon.last_session_active_time = state.clock.value
+        await state.spotify._push_volume_to_backend(state.daemon, 25)
+        await state.backend._handle_volume_changed(100)
+        await state.backend._handle_volume_changed(16)
+        await state.backend._handle_volume_changed(25)
+        await state.backend._handle_volume_changed(100)
+        assert state.calls.device == []
+        await state.backend._handle_volume_changed(15)
+        await state.backend._handle_volume_changed(0)
+        await state.backend._handle_volume_changed(100)
+        assert state.player.volume_level == (0 if player_id == C3 else 25)
+        state.clock.value += 3.1
+        await state.backend._handle_volume_changed(19)
+        return state.calls
+
+    direct = asyncio.run(exercise(C3))
+    assert direct.device == [15, 0, 19]
+    assert direct.spotify == [25]
+    assert asyncio.run(exercise("aa:bb:cc:dd:ee:ff")).device == [19]
 
 
 def test_concurrent_phone_then_panel_keeps_newer_panel_volume(sources):
