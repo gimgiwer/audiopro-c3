@@ -56,7 +56,7 @@ clip.
 
 Defaults that make the first boot recoverable:
 
-* `eth0` is a DHCP client (`metric 100`), so plugging it into any router gets you in.
+* `eth0` is a DHCP client. Provision an SSH key on the setup AP before enabling remote management over Ethernet.
 * Wi-Fi STA is disabled with an empty SSID, so it cannot lock you out.
 * Setup AP `AudioPro-C3-Setup` / `setup12345` on `10.10.10.254/24` with DHCP.
-* `dropbear` on 22, `uhttpd` on 80 and 443, mDNS as `audiopro.local`.
+* Dropbear on port 22 is restricted to the setup AP on a fresh image with an empty root password. Follow [the SSH setup steps](NETWORK_CONFIGURATION.md) before enabling management over the home network.

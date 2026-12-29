@@ -1,8 +1,13 @@
 #!/bin/sh
 
-# SSH access configuration: ensure password auth is enabled by default.
-uci set dropbear.@dropbear[0].PasswordAuth='on'
-uci set dropbear.@dropbear[0].RootPasswordAuth='on'
+# Keep fresh-image blank-password access on the setup interface.
+# A provisioned owner key must not regain password login on sysupgrade.
+if [ -s /etc/dropbear/authorized_keys ]; then
+    uci set dropbear.@dropbear[0].PasswordAuth='off'
+    uci set dropbear.@dropbear[0].RootPasswordAuth='off'
+elif awk -F: '$1 == "root" && $2 == "" { found=1 } END { exit !found }' /etc/shadow; then
+    uci set dropbear.@dropbear[0].Interface='ap'
+fi
 uci commit dropbear 2>/dev/null
 
 # Configure Ethernet LAN as automatic DHCP client (smart speaker mode)

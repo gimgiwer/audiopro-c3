@@ -22,9 +22,19 @@ published default, so treat it as public.
 To connect:
 
 ```bash
-ssh root@10.10.10.254                 # no password on a fresh image
+ssh root@10.10.10.254                 # on the initial setup AP only
 curl 'http://10.10.10.254/api?action=status'
 ```
+
+On a fresh image, SSH with an empty root password is restricted to the setup AP. Use the AP in a trusted environment. Before connecting the speaker to the home network, install your public SSH key and disable password authentication.
+
+```sh
+ssh root@10.10.10.254 'umask 077; mkdir -p /etc/dropbear; cat >> /etc/dropbear/authorized_keys' < ~/.ssh/id_ed25519.pub
+ssh root@10.10.10.254 'uci set dropbear.@dropbear[0].PasswordAuth=off; uci set dropbear.@dropbear[0].RootPasswordAuth=off; uci commit dropbear; /etc/init.d/dropbear reload'
+ssh -o PreferredAuthentications=publickey root@10.10.10.254
+```
+
+Once key login works, remove the `Interface=ap` setting and reload Dropbear if you want SSH access over the home network. A subsequent sysupgrade preserves the key and keeps password authentication disabled.
 
 The API prefix is `/api` (`uhttpd.main.lua_prefix`), served by `/www/api.lua`. With login disabled, the API only accepts connections to the enabled setup AP at `10.10.10.254` from its own subnet. Wi-Fi setup and recovery still work there.
 
