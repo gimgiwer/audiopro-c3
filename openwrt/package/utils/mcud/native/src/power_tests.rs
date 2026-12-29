@@ -51,13 +51,13 @@ fn stall_recovers_after_six_identical_samples_and_stops_after_three_retries() {
         Some(("squeezelite", 5580))
     };
 
-    for t in (121..151).step_by(5) {
+    for t in (1..31).step_by(5) {
         assert_eq!(
             stall.check(t, stream, |_| panic!("called before frozen")),
             None
         );
     }
-    for (time, attempt) in [(151, 1), (271, 2), (391, 3)] {
+    for (time, attempt) in [(31, 1), (151, 2), (271, 3)] {
         assert_eq!(
             stall.check(time, stream, resolve),
             Some(StallAction::Recover {
@@ -74,16 +74,16 @@ fn stall_recovers_after_six_identical_samples_and_stops_after_three_retries() {
         }
     }
     assert_eq!(
-        stall.check(511, stream, |_| panic!("called after limit")),
+        stall.check(391, stream, |_| panic!("called after limit")),
         Some(StallAction::Exhausted)
     );
     assert_eq!(
-        stall.check(631, stream, |_| panic!("called after limit")),
+        stall.check(511, stream, |_| panic!("called after limit")),
         None
     );
     let moved = stream.map(|s| Stream { hw: 55001, ..s });
-    assert_eq!(stall.check(636, moved, resolve), None);
-    assert_eq!(stall.check(641, None, resolve), None);
+    assert_eq!(stall.check(516, moved, resolve), None);
+    assert_eq!(stall.check(521, None, resolve), None);
     assert_eq!(stall.tries, 0);
 }
 

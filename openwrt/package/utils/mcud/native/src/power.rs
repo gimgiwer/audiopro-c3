@@ -131,7 +131,7 @@ pub(crate) struct Stall {
     last: Option<Stream>,
     ticks: u8,
     tries: u8,
-    last_action: u64,
+    last_action: Option<u64>,
 }
 
 impl Stall {
@@ -170,10 +170,14 @@ impl Stall {
         } else {
             STALL_TICKS
         };
-        if self.ticks < limit || now.saturating_sub(self.last_action) < STALL_COOLDOWN_S {
+        if self.ticks < limit
+            || self
+                .last_action
+                .is_some_and(|last| now.saturating_sub(last) < STALL_COOLDOWN_S)
+        {
             return None;
         }
-        self.last_action = now;
+        self.last_action = Some(now);
         if self.tries == STALL_MAX_TRIES {
             self.tries += 1;
             return Some(StallAction::Exhausted);
