@@ -14,7 +14,7 @@ python c3_volume_2_11_2.py --apply --player-id 02:00:00:00:00:57
 python c3_volume_2_11_2.py --rollback --player-id 02:00:00:00:00:57
 ```
 
-The check returns 0 for the exact patch, 1 for the verified stock sources, and 2 for an unsupported version, changed source, invalid ID or partial installation. It verifies MA 2.11.2 and all three source hashes before applying changes. Apply keeps one stock copy per module, preserves permissions and restores replaced modules if a write fails. Rollback accepts a known partial installation and can recover the verified stock source from the exact patch when an earlier installation has no backup. Check and apply refuse a different configured player ID on an already patched installation.
+The check returns 0 for the current patch, 1 for the stock sources or the previous C3 patch, and 2 for an unsupported version, changed source, invalid ID or unknown partial installation. It verifies MA 2.11.2 and all four source hashes before applying changes. Apply keeps one stock copy per module, preserves permissions and restores replaced modules if a write fails. Rollback accepts a known partial installation and can recover the verified stock source from the exact patch when an earlier installation has no backup. Check and apply refuse a different configured player ID on an already patched installation.
 
 The tool checks files on disk and does not restart MA. When playback is idle, restart Music Assistant once after the complete replacement or rollback. An add-on update can replace the patch, so recheck it after updates. The guidance below for 2.10.16 uses a separate installer.
 
@@ -22,7 +22,9 @@ The tool checks files on disk and does not restart MA. When playback is idle, re
 MA_2112_FIXTURE=/path/to/stock/site-packages python -m pytest -q patches/music-assistant/test_c3_volume_2_11_2.py patches/music-assistant/test_c3_volume_2112_install.py
 ```
 
-A direct C3 Spotify session older than 500 ms waits 150 ms for a stable playback event. Transfers, new sessions and other players keep the 500 ms guard. A disconnected C3 session cannot fire a pending start. This change removes 350 ms from the steady-session scheduling delay. It preserves the FIFO, FFmpeg burst allowance, ALSA buffering and MA queue contents. The [live-edge audit](../patches/music-assistant/c3_live_edge_2112.md) describes the measurement boundaries.
+A direct C3 Spotify session older than 500 ms waits 150 ms for a stable playback event. Transfers, new sessions and other players keep the 500 ms guard. A disconnected C3 session cannot fire a pending start. The [live-edge audit](../patches/music-assistant/c3_live_edge_2112.md) describes the measurement boundaries.
+
+For the direct C3 Spotify Connect target, the patch requests 900 ms for the Soloist PulseAudio queue via `PULSE_LATENCY_MSEC`. PulseAudio negotiates the actual queue length and prebuffering. The requested value covers the server capture stage. Check it during playback before drawing conclusions about speaker latency or lyrics sync.
 
 ## Restore the panel buttons
 

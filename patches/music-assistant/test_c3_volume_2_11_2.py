@@ -21,12 +21,14 @@ C3 = "02:00:00:00:00:57"
 SLIM = Path("music_assistant/providers/squeezelite/provider.py")
 SPOTIFY = Path("music_assistant/providers/spotify_connect/provider.py")
 BACKEND = Path("music_assistant/providers/spotify_connect/soloist/backend.py")
+PULSE_CAPTURE = Path("music_assistant/helpers/pulse_capture.py")
 VOLUME = Path("music_assistant/controllers/players/volume.py")
 INPUTS = {
     VOLUME: "120d164fa4ad59c485e8f3524d0c72a78ef1efda92c941e7984239300324075f",
     SLIM: "ec77e316c89720a4039fea885c9a9a9eb2ce95db45c3056b50be8b4107fc5720",
     SPOTIFY: "0c214984d7a5d9d48da461b50b3387406b1620115243e5d0c65519f3ced4145d",
     BACKEND: "82e44a92b616922c3f2974fe70fbf3800490e404b6952fc2b0c42938160ce15a",
+    PULSE_CAPTURE: "d0e5c02e3406ff2b2d988231429f80a1833302ecbd36ef9f05f090740ef83591",
 }
 
 
@@ -72,6 +74,23 @@ def sources(tmp_path: Path) -> tuple[Path, Path]:
     for relative in INPUTS:
         compile((tmp_path / relative).read_bytes(), str(relative), "exec")
     return source, tmp_path
+
+
+def test_only_direct_c3_gets_the_soloist_latency_override(sources: tuple[Path, Path]):
+    _, patched = sources
+    child_env = methods(
+        patched / PULSE_CAPTURE,
+        ["child_env"],
+        {"get_subprocess_env": lambda extra: extra},
+    )["child_env"]
+    server = NS(server_address="unix:/tmp/capture-test")
+    for sink, expected in (
+        ("spotify_connect_02_00_00_00_00_57_abcd1234", "900"),
+        ("spotify_connect_02_00_00_00_00_58_abcd1234", None),
+        ("spotify_connect_syncgroup_02_00_00_00_00_57_abcd1234", None),
+        ("other_capture_02_00_00_00_00_57_abcd1234", None),
+    ):
+        assert child_env(server, sink).get("PULSE_LATENCY_MSEC") == expected
 
 
 def rig(stock: Path, source: Path, player_id: str = C3) -> NS:

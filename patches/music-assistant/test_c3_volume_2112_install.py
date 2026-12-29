@@ -144,6 +144,21 @@ def test_existing_candidate_and_partial_install_have_safe_rollback(root: Path):
     assert snapshot(root) == before
 
 
+def test_upgrade_only_replaces_the_capture_helper(root: Path):
+    for relative, hunks in stage.patch_hunks(PLAYER).items():
+        if relative != stage.PULSE_CAPTURE:
+            path = root / relative
+            path.write_bytes(stage.transform(path.read_bytes(), hunks))
+    previous = snapshot(root)
+    assert run(root, "--check").returncode == 1
+    assert run(root, "--apply").returncode == 0
+    assert run(root, "--check").returncode == 0
+    current = snapshot(root)
+    assert [path for path in current if current[path] != previous[path]] == [
+        stage.PULSE_CAPTURE
+    ]
+
+
 def test_write_failure_restores_previously_replaced_modules(root: Path, monkeypatch):
     before = snapshot(root)
     second = list(stage.patch_hunks(PLAYER))[1]

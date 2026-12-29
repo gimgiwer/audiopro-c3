@@ -206,3 +206,24 @@
              # restore on failure so a retry of this value isn't wrongly deduped
              daemon.last_volume_sent = previous_volume
              raise
+--- a/music_assistant/helpers/pulse_capture.py
++++ b/music_assistant/helpers/pulse_capture.py
+@@ -187,12 +187,17 @@
+         :param sink_name: Sink the client's audio must go to (PipeSink.sink_name).
+         :returns: Full subprocess environment with PULSE_SERVER/PULSE_SINK set.
+         """
+-        return get_subprocess_env(
++        env = get_subprocess_env(
+             {
+                 "PULSE_SERVER": self.server_address,
+                 "PULSE_SINK": sink_name,
+             }
+         )
++        identity, _, _ = sink_name.rpartition("_")
++        c3_id = "02:00:00:00:00:57".replace(":", "_")
++        if identity == f"spotify_connect_{c3_id}":
++            env["PULSE_LATENCY_MSEC"] = "900"
++        return env
+
+     async def _start(self) -> None:
+         """Start the daemon and its supervisor. Called with the lock held."""

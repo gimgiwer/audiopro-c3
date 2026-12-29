@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile
 EXAMPLE_ID = "02:00:00:00:00:57"
 PATCH = Path(__file__).with_suffix(".patch")
 BACKUP_SUFFIX = ".c3-volume-2112-stock"
+PULSE_CAPTURE = Path("music_assistant/helpers/pulse_capture.py")
 STOCK = {
     Path(
         "music_assistant/providers/squeezelite/provider.py"
@@ -25,6 +26,7 @@ STOCK = {
     Path(
         "music_assistant/providers/spotify_connect/soloist/backend.py"
     ): "82e44a92b616922c3f2974fe70fbf3800490e404b6952fc2b0c42938160ce15a",
+    PULSE_CAPTURE: "d0e5c02e3406ff2b2d988231429f80a1833302ecbd36ef9f05f090740ef83591",
 }
 
 
@@ -144,7 +146,7 @@ def replace_regular(path: Path, before: bytes, after: bytes) -> None:
 def install(action: str, root: Path, configured_id: str) -> int:
     files = {}
     backups = {}
-    kinds = []
+    patched = set()
     for relative, hunks in patch_hunks(configured_id).items():
         path = root / relative
         if not path.resolve().is_relative_to(root):
@@ -167,13 +169,19 @@ def install(action: str, root: Path, configured_id: str) -> int:
                 raise ValueError(f"backup drift: {relative}")
         elif action == "--apply":
             backups[backup] = original
-        kinds.append(kind)
+        if kind == "patched":
+            patched.add(relative)
         files[path] = current, original if action == "--rollback" else candidate
         print(f"{kind}: {relative} {digest(current)}")
-    if len(set(kinds)) != 1 and action != "--rollback":
+    # Accept the previous three-module patch so upgrades only replace the capture helper.
+    if (
+        patched
+        and patched not in (STOCK.keys(), STOCK.keys() - {PULSE_CAPTURE})
+        and action != "--rollback"
+    ):
         raise ValueError("partial installation; restore it with --rollback")
     if action == "--check":
-        return 0 if kinds[0] == "patched" else 1
+        return 0 if patched == STOCK.keys() else 1
     for backup, original in backups.items():
         with backup.open("xb") as file:
             file.write(original)
