@@ -160,9 +160,9 @@ def install(
     patched = set()
     stock = STOCK | {PULSE_CAPTURE: CAPTURE_BUILDS[version][0]}
     for relative, hunks in patch_hunks(configured_id, version).items():
-        previous_hunks = None
+        previous_hunks = []
         if relative == PULSE_CAPTURE and version == "2.11.3":
-            previous_hunks = hunks
+            previous_hunks.append(hunks)
             c3_sink = "spotify_connect_" + configured_id.replace(":", "_")
             resize_fifo = (
                 f'        capacity = 16384 if name_prefix == "{c3_sink}" else _FIFO_CAPACITY\n'
@@ -187,6 +187,8 @@ def install(
                     "fcntl.F_SETPIPE_SZ, capacity)",
                 ),
             ]
+            previous_hunks.append(hunks)
+            hunks = [*hunks, (resize_fifo, resize_fifo.replace("16384", "8192", 1))]
         path = root / relative
         if not path.resolve().is_relative_to(root):
             raise ValueError("source resolves outside the package root")
@@ -194,14 +196,15 @@ def install(
         if digest(current) == stock[relative]:
             kind, original = "stock", current
         else:
-            kind = "patched"
-            try:
-                original = transform(current, hunks, reverse=True)
-            except ValueError:
-                if previous_hunks is None:
-                    raise
-                original = transform(current, previous_hunks, reverse=True)
-                kind = "previous"
+            for variant in (hunks, *previous_hunks):
+                try:
+                    original = transform(current, variant, reverse=True)
+                except ValueError:
+                    continue
+                kind = "patched" if variant is hunks else "previous"
+                break
+            else:
+                raise ValueError(f"source does not match an exact patch: {relative}")
             if digest(original) != stock[relative]:
                 raise ValueError(f"unrecognized source: {relative}")
         candidate = transform(original, hunks)

@@ -24,7 +24,7 @@ MA_2112_FIXTURE=/path/to/2.11.2/site-packages MA_2113_FIXTURE=/path/to/2.11.3/si
 
 A direct C3 Spotify session older than 500 ms waits 150 ms for a stable playback event. Transfers, new sessions and other players keep the 500 ms guard. A disconnected C3 session cannot fire a pending start. The [live-edge audit](../patches/music-assistant/c3_live_edge_2112.md) describes the measurement boundaries.
 
-For the direct C3 Spotify Connect target, the installer requests 280 ms and limits the capture FIFO to 16 KiB on 2.11.3. On 2.11.2 it requests 900 ms. PulseAudio negotiates the playback queue and prebuffering. These settings apply to Soloist on the server. Measure the actual queue during playback to assess the server delay.
+For the direct C3 Spotify Connect target, the installer requests 280 ms and limits the capture FIFO to 8 KiB on 2.11.3. It upgrades the earlier 16 KiB configuration in place. On 2.11.2 it requests 900 ms. PulseAudio negotiates the playback queue and prebuffering. These settings apply to Soloist on the server. Measure the actual queue during playback to assess the server delay.
 
 ## Restore the panel buttons
 

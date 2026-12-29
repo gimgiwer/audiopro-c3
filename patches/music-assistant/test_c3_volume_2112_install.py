@@ -176,11 +176,21 @@ def test_2113_upgrades_the_previous_capture_patch_and_rolls_back(root: Path):
     assert run(root, "--check").returncode == 0
     installed = (root / stage.PULSE_CAPTURE).read_text()
     assert 'env["PULSE_LATENCY_MSEC"] = "280"' in installed
-    assert (
-        '16384 if name_prefix == "spotify_connect_02_1a_2b_3c_4d_5e" else _FIFO_CAPACITY'
-        in installed
+    c3_capacity = (
+        'if name_prefix == "spotify_connect_02_1a_2b_3c_4d_5e" else _FIFO_CAPACITY'
     )
+    assert f"8192 {c3_capacity}" in installed
     assert "fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, capacity)" in installed
+    capture = root / stage.PULSE_CAPTURE
+    capture.write_text(installed.replace(f"8192 {c3_capacity}", f"16384 {c3_capacity}"))
+    assert run(root, "--check").returncode == 1
+    prior = snapshot(root)
+    assert run(root, "--apply").returncode == 0
+    assert run(root, "--check").returncode == 0
+    assert capture.read_text() == installed
+    assert [path for path, data in snapshot(root).items() if data != prior[path]] == [
+        stage.PULSE_CAPTURE
+    ]
     assert run(root, "--rollback").returncode == 0
     assert snapshot(root) == before
 

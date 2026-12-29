@@ -17,7 +17,7 @@ Music Assistant's 500 ms initial burst permits sending available audio ahead of 
 
 In a QEMU test with a simulated ALSA startup floor, about 44 ms elapsed from the first synthetic HTTP audio frames to Squeezelite's stdout with the 500 ms burst allowance. Halving the input threshold from 64 KiB to 32 KiB produced the same result within a few milliseconds. With a 150 ms burst, a 32 KiB threshold and a 165 ms interruption in delivery, the test lost 2048 frames (about 46 ms at 44.1 kHz).
 
-In a separate FIFO-only test on the MA server, targets of 120, 160 and 200 ms produced gaps during synthetic writer stalls. The 280 ms target passed that run. During user-started playback, measure Slimproto buffer occupancy alongside the PulseAudio queues to identify which part of the path still has headroom.
+In FIFO-only tests on the MA server, PulseAudio targets below 280 ms gave longer gaps with 190–200 ms interruptions in the synthetic writer. With the target held at 280 ms, an 8 KiB FIFO reduced median server queue time by 12–35 ms compared with 16 KiB. Both FIFO sizes preserved the frame sequence in the tests with writer gaps up to 180 ms, and in the separate tests with a deliberately interrupted reader. Under 190–200 ms writer interruptions with FFmpeg reading, both sizes could insert silence and the result varied with the phase of the interruption. During user-started playback, measure Slimproto buffer occupancy alongside the PulseAudio queues to identify which part of the path still has headroom.
 
 ## Keep crossfade enabled
 
