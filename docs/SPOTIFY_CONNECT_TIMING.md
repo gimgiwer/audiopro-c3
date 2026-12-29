@@ -51,6 +51,8 @@ A paced reader of the private PulseAudio 17 FIFO received 813 ms of zero frames 
 
 Setting `use_system_clock_for_timing=yes` on the pipe sink reduced leading silence in an early-reader run from 859 ms to 232 ms. The same 8 KiB FIFO lost the first 6142 marker frames when the reader opened 123 ms after the writer started. The timed sink drops frames when the FIFO is full. A 256 KiB FIFO preserved the sequence with readers opening up to 387 ms late in these runs. Its capacity is about 743 ms of PCM, so a long enough reader stall can still cause frame loss. The installed sink uses backpressure. A live capture is needed to determine how much of the C3 delay comes from this startup condition.
 
+Waiting for the direct sink to report queued audio before opening the FIFO cut one early-reader run from 739 to 43 ms with all markers preserved. In a separate pair with 512-frame writes and the same configured writer stalls, waiting for 120 or 180 ms of queued audio cut startup from 636 to 67–68 ms, but both runs inserted 12800 zero frames later in the stream. The control had no such gap. Combining the capture and WAV encoding stages into one FFmpeg process gave 830 ms versus 816 ms in an early-reader pair, and 169 ms versus 167 ms in a late-reader pair. Neither change is installed.
+
 ## Keep crossfade enabled
 
 Keep the 3000 ms crossfade fixed when comparing capture settings. Take readings within a track and around track boundaries. A transition can introduce a jump that a single device offset cannot correct.
