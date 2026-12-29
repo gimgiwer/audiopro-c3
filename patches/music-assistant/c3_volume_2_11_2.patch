@@ -130,6 +130,25 @@
 
      def _on_pause_stop_done(self, daemon: _PlayerDaemon, task: asyncio.Task[None]) -> None:
          """Drop the pause-stop handle once its task finished (unless already replaced)."""
+@@ -1167,4 +1167,16 @@
+-            await asyncio.sleep(PLAY_MEDIA_DEBOUNCE_S)
++            # Keep reconnect protection during handover and early session churn.
++            delay = PLAY_MEDIA_DEBOUNCE_S
++            if (
++                daemon.player_id == "02:00:00:00:00:57"
++                and daemon.active_player_id in (None, daemon.player_id)
++                and time.time() - daemon.last_session_active_time >= PLAY_MEDIA_DEBOUNCE_S
++            ):
++                delay = 0.15
++            await asyncio.sleep(delay)
+         except asyncio.CancelledError:
+             return
+-        if not (daemon.playing or daemon.buffering) or daemon.in_use_by_player:
++        if (
++            not (daemon.playing or daemon.buffering)
++            or daemon.in_use_by_player
++            or (daemon.player_id == "02:00:00:00:00:57" and not daemon.spotify_session_active)
++        ):
 @@ -1213,6 +1220,7 @@
          daemon.active_session_id = None
          if daemon.in_use_by_player == owner_player_id:

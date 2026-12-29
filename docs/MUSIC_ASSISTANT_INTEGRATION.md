@@ -2,7 +2,7 @@
 
 The C3 plays audio over Slimproto. Its panel sends transport commands over the LMS CLI. Spotify Connect owns its playback session, so pausing only the local renderer does not pause Spotify.
 
-## Volume on Music Assistant 2.11.2
+## Volume and Spotify start timing on Music Assistant 2.11.2
 
 The [2.11.2 volume patch](../patches/music-assistant/c3_volume_2_11_2.patch) routes C3 LMS volume writes through the player controller and prevents concurrent Spotify and panel updates from taking the volume locks in opposite orders. It also suppresses late Soloist echoes during rapid changes. Use it with `sync_spotify` for direct C3 sessions.
 
@@ -21,6 +21,8 @@ The tool checks files on disk and does not restart MA. When playback is idle, re
 ```sh
 MA_2112_FIXTURE=/path/to/stock/site-packages python -m pytest -q patches/music-assistant/test_c3_volume_2_11_2.py patches/music-assistant/test_c3_volume_2112_install.py
 ```
+
+A direct C3 Spotify session older than 500 ms waits 150 ms for a stable playback event. Transfers, new sessions and other players keep the 500 ms guard. A disconnected C3 session cannot fire a pending start. This change removes 350 ms from the steady-session scheduling delay. It preserves the FIFO, FFmpeg burst allowance, ALSA buffering and MA queue contents. The [live-edge audit](../patches/music-assistant/c3_live_edge_2112.md) describes the measurement boundaries.
 
 ## Restore the panel buttons
 

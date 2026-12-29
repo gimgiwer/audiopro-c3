@@ -298,3 +298,54 @@ def test_older_panel_echo_cannot_undo_newer_volume(sources):
         assert state.player.volume_level == 30
 
     asyncio.run(expired_echo())
+
+
+def test_speaker_debounce_and_session_cancellation(sources):
+    _, patched = sources
+
+    async def probe(player_id, age, *, disconnected=False, group=None):
+        calls = []
+
+        async def delay(duration):
+            calls.append(duration)
+            if disconnected:
+                daemon.spotify_session_active = False
+
+        async def request(player, uri):
+            calls.append((player, uri))
+
+        provider = NS(
+            mass=NS(
+                players=NS(resolve_player_id=lambda x: x),
+                player_queues=NS(play_media=request),
+            ),
+            logger=logging.getLogger("c3-test"),
+        )
+        daemon = NS(
+            player_id=player_id,
+            active_player_id=group,
+            last_session_active_time=100 - age,
+            spotify_session_active=True,
+            playing=True,
+            buffering=False,
+            in_use_by_player=None,
+            publish_name="test speaker",
+            audio_source=NS(uri="test-source"),
+        )
+        fire = methods(
+            patched / SPOTIFY,
+            ["_deferred_play_media_fire"],
+            {
+                "asyncio": NS(sleep=delay, CancelledError=asyncio.CancelledError),
+                "time": NS(time=lambda: 100.0),
+                "PLAY_MEDIA_DEBOUNCE_S": 0.5,
+            },
+        )["_deferred_play_media_fire"]
+        await fire(provider, daemon)
+        return calls
+
+    assert asyncio.run(probe(C3, 10)) == [0.15, (C3, "test-source")]
+    assert asyncio.run(probe(C3, 0.1)) == [0.5, (C3, "test-source")]
+    assert asyncio.run(probe(C3, 10, disconnected=True)) == [0.15]
+    assert asyncio.run(probe(C3, 10, group="group")) == [0.5, ("group", "test-source")]
+    assert asyncio.run(probe("other", 10)) == [0.5, ("other", "test-source")]

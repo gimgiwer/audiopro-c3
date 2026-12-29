@@ -2,7 +2,11 @@
 
 Music Assistant already rejects a Spotify playback start when the selected player is unavailable and releases the Spotify session. The inspected source does not establish an unbounded server buffer during standby. No buffer patch was applied.
 
-## Verified behavior
+## C3 update
+
+The 2.11.2 patch shortens the direct C3 playback debounce to 150 ms once the same session has been active for at least 500 ms. Target transfers and new sessions retain the stock window. The delayed task checks that the C3 session is still active before dispatch. The offline checks use a fake clock and transport.
+
+## Verified behavior in the stock package
 
 - `providers/spotify_connect/provider.py` matches the running container on disk, SHA-256 `0c214984d7a5d9d48da461b50b3387406b1620115243e5d0c65519f3ced4145d`.
 - `_deferred_play_media_fire()` waits 0.5 seconds to debounce session changes. It catches `PlayerUnavailableError` from `play_media()` and calls `on_source_released()`. That method clears the active player and deactivates the Spotify backend.
