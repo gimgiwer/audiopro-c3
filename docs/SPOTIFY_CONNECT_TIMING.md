@@ -2,21 +2,21 @@
 
 ## Baseline
 
-The same track has synced lyrics in local phone playback. In the Spotify app with the C3 selected over Connect, the highlighted line follows the vocals. Keep the two clocks separate: Soloist reports a position within the track, while LMS `time ?` counts from the beginning of a continuous render stream. Their difference is not a measure of acoustic latency.
+The same track has synced lyrics in local phone playback. Through Smart Home Spotify Connect, the C3 audio trails the Spotify highlight. Soloist reports a position within the track. LMS `time ?` counts from the beginning of a continuous render stream. Subtracting these positions does not give the speaker's audio delay.
 
-On 2026-12-15 Music Assistant 2.10.16 and Soloist 1.3.10.71 sent stereo 24-bit / 44.1 kHz PCM in WAV to Squeezelite. The private PulseAudio server reported about 2.04 s of stream buffering and 0.19 s of sink latency. The C3 ALSA ring had a capacity of about 139 ms. Neither a ping nor the sum of buffer capacities measures the time from the app's highlighted line to the speaker.
+With Music Assistant 2.11.3, the median measured delay through Soloist's PulseAudio queue and the capture FIFO fell from 2.17 s on stock settings to 0.68 s at the 450 ms target, then to 0.32 s at 280 ms with a 16 KiB FIFO. The owner heard a smaller offset with each change. These figures cover the server's capture stage. The C3 ALSA ring has about 139 ms of capacity.
 
 ## What can be changed
 
-- The stock commercial Spotify SDK could be told when samples actually played. The installed Soloist exposes its own position for observation, not an API for Music Assistant to send back the C3 render position. A change to MA's displayed position alone cannot adjust the phone's Spotify lyrics.
-- Keep the C3 DMA, Squeezelite, output format, and volume fixed. Test a lower PulseAudio target on the C3 Soloist process alone to see whether it changes control delay or audio stability. This is not a known fix for late lyrics. A faster audio path could make the signed error worse.
+- The commercial Spotify eSDK accepts a renderer position. Soloist's public WebSocket API exposes playback position for observation and `seek` for moving the audio. It has no command to report C3 renderer timing to Spotify. Changing the position displayed by Music Assistant alone cannot adjust the phone's lyrics. [Spotify Soloist API](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api#websocket-commands)
+- For the next measurement, compare the Slimproto stream and output buffer occupancy with the server capture delay while keeping the DMA settings fixed. Measure occupancy during playback. Capacity describes how much audio a buffer can hold.
 
 ## Keep crossfade enabled
 
-The C3 Soloist crossfade is 3000 ms and should stay enabled. The reported offset is about 0.5 s after a direct start and can reach about 3 s after playing through the playlist. These are listening estimates, not measured clock drift. Compare points within one track and around track boundaries to distinguish a steady slope from discrete jumps. A fixed per-device offset cannot correct both ends of a drift.
+Keep the 3000 ms crossfade fixed when comparing capture settings. Take readings within a track and around track boundaries. A transition can introduce a jump that a single device offset cannot correct.
 
 ## Repeat the comparison
 
-1. Select the physical C3, not its sync group. Use moderate fixed volume. Play the same version of two tracks in local Spotify and through Connect. If possible, use a second device to record the phone's highlight and the acoustic audio on one clock. A screen recording that captures only digital audio does not measure the speaker.
-2. Compare the first line after start or seek and three to five lines in steady playback. Compute `T_highlight - T_vocal` for each matched line. A positive value means the lyrics follow the vocals. Note crackles and whether they occur in steady playback or around transitions.
+1. Select the direct C3 target. Use the same portion of a track and keep the volume fixed across changes.
+2. Compare the first highlight after start or seek and three to five words in steady playback. Compute `T_vocal - T_highlight` for each matched word. A positive value means the audio trails the highlight. Note crackles and whether they occur during steady playback or at transitions.
 3. For an A/B test, change one setting at a quiet boundary. Compare the same excerpts and inspect the active C3 stream's PulseAudio queue. Keep the change only if it improves the intended timing without a new dropout, crackle, or worse lyric offset. Restore the exact previous configuration otherwise.
