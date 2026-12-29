@@ -1,4 +1,4 @@
-"""Check, apply or restore the C3 volume patch on exact MA 2.11.2 sources."""
+"""Check, apply or restore the C3 patch on exact MA 2.11.2 and 2.11.3 sources."""
 
 from __future__ import annotations
 
@@ -28,6 +28,10 @@ STOCK = {
     ): "82e44a92b616922c3f2974fe70fbf3800490e404b6952fc2b0c42938160ce15a",
     PULSE_CAPTURE: "d0e5c02e3406ff2b2d988231429f80a1833302ecbd36ef9f05f090740ef83591",
 }
+CAPTURE_BUILDS = {
+    "2.11.2": (STOCK[PULSE_CAPTURE], 900),
+    "2.11.3": ("aefdf9a185bd476e079f646786f712575201349feb44fd385ab4e253e7cd9eb3", 450),
+}
 
 
 def player_id(value: str) -> str:
@@ -48,7 +52,9 @@ def read_regular(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def patch_hunks(configured_id: str) -> dict[Path, list[tuple[str, str]]]:
+def patch_hunks(
+    configured_id: str, version: str = "2.11.2"
+) -> dict[Path, list[tuple[str, str]]]:
     """Read exact replacement blocks without relying on an external patch executable."""
     hunks: dict[Path, list[tuple[str, str]]] = {}
     path = None
@@ -63,9 +69,12 @@ def patch_hunks(configured_id: str) -> dict[Path, list[tuple[str, str]]]:
             old.clear()
             new.clear()
 
-    for line in (
-        read_regular(PATCH).decode().replace(EXAMPLE_ID, configured_id).splitlines(True)
-    ):
+    latency_ms = CAPTURE_BUILDS[version][1]
+    patch = read_regular(PATCH).decode().replace(EXAMPLE_ID, configured_id)
+    patch = patch.replace(
+        'PULSE_LATENCY_MSEC"] = "900"', f'PULSE_LATENCY_MSEC"] = "{latency_ms}"'
+    )
+    for line in patch.splitlines(True):
         if line.startswith("--- a/"):
             flush()
             path = Path(line[6:].strip())
@@ -105,7 +114,7 @@ def transform(
     return text.encode()
 
 
-def package_root(root: Path | None) -> Path:
+def package_root(root: Path | None) -> tuple[Path, str]:
     root = (
         root
         if root is not None
@@ -117,11 +126,11 @@ def package_root(root: Path | None) -> Path:
         if (package.metadata.get("Name") or "").lower().replace("-", "_")
         == "music_assistant"
     ]
-    if versions != ["2.11.2"]:
+    if len(versions) != 1 or versions[0] not in CAPTURE_BUILDS:
         raise ValueError(
-            f"expected exactly one MA 2.11.2 installation, found {versions}"
+            f"expected exactly one MA 2.11.2 or 2.11.3 installation, found {versions}"
         )
-    return root
+    return root, versions[0]
 
 
 def replace_regular(path: Path, before: bytes, after: bytes) -> None:
@@ -143,20 +152,23 @@ def replace_regular(path: Path, before: bytes, after: bytes) -> None:
             staged_path.unlink(missing_ok=True)
 
 
-def install(action: str, root: Path, configured_id: str) -> int:
+def install(
+    action: str, root: Path, configured_id: str, version: str = "2.11.2"
+) -> int:
     files = {}
     backups = {}
     patched = set()
-    for relative, hunks in patch_hunks(configured_id).items():
+    stock = STOCK | {PULSE_CAPTURE: CAPTURE_BUILDS[version][0]}
+    for relative, hunks in patch_hunks(configured_id, version).items():
         path = root / relative
         if not path.resolve().is_relative_to(root):
             raise ValueError("source resolves outside the package root")
         current = read_regular(path)
-        if digest(current) == STOCK[relative]:
+        if digest(current) == stock[relative]:
             kind, original = "stock", current
         else:
             original = transform(current, hunks, reverse=True)
-            if digest(original) != STOCK[relative]:
+            if digest(original) != stock[relative]:
                 raise ValueError(f"unrecognized source: {relative}")
             kind = "patched"
         candidate = transform(original, hunks)
@@ -217,15 +229,15 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        root = package_root(args.root)
+        root, version = package_root(args.root)
         descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return install(args.action, root, args.player_id)
+            return install(args.action, root, args.player_id, version)
         finally:
             os.close(descriptor)
     except (OSError, ValueError, SyntaxError, PackageNotFoundError) as err:
-        print(f"C3 volume 2.11.2: {err}", file=sys.stderr)
+        print(f"C3 Music Assistant patch: {err}", file=sys.stderr)
         return 2
 
 

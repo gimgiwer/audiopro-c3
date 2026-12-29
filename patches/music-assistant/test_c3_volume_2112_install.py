@@ -99,7 +99,7 @@ def test_unknown_inputs_are_rejected_without_writes(root: Path, problem: str):
     player = PLAYER
     if problem == "version":
         metadata = root / "music_assistant-2.11.2.dist-info" / "METADATA"
-        metadata.write_text("Name: music_assistant\nVersion: 2.11.3\n")
+        metadata.write_text("Name: music_assistant\nVersion: 2.11.4\n")
     elif problem == "source":
         path.write_bytes(path.read_bytes() + b"\n# unrelated edit\n")
     elif problem == "backup":
@@ -157,6 +157,25 @@ def test_upgrade_only_replaces_the_capture_helper(root: Path):
     assert [path for path in current if current[path] != previous[path]] == [
         stage.PULSE_CAPTURE
     ]
+
+
+def test_2113_keeps_the_stock_fifo_fix_and_uses_a_450_ms_target(root: Path):
+    if not (fixture := os.getenv("MA_2113_FIXTURE")):
+        pytest.skip(
+            "set MA_2113_FIXTURE to unmodified Music Assistant 2.11.3 package source"
+        )
+    metadata = root / "music_assistant-2.11.2.dist-info" / "METADATA"
+    metadata.write_text("Name: music_assistant\nVersion: 2.11.3\n")
+    for relative in stage.STOCK:
+        (root / relative).write_bytes((Path(fixture) / relative).read_bytes())
+    before = snapshot(root)
+    assert run(root, "--apply").returncode == 0
+    assert run(root, "--check").returncode == 0
+    installed = (root / stage.PULSE_CAPTURE).read_text()
+    assert 'env["PULSE_LATENCY_MSEC"] = "450"' in installed
+    assert "fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, _FIFO_CAPACITY)" in installed
+    assert run(root, "--rollback").returncode == 0
+    assert snapshot(root) == before
 
 
 def test_write_failure_restores_previously_replaced_modules(root: Path, monkeypatch):
