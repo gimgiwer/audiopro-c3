@@ -159,7 +159,7 @@ def test_upgrade_only_replaces_the_capture_helper(root: Path):
     ]
 
 
-def test_2113_keeps_the_stock_fifo_fix_and_uses_a_450_ms_target(root: Path):
+def test_2113_upgrades_the_previous_capture_patch_and_rolls_back(root: Path):
     if not (fixture := os.getenv("MA_2113_FIXTURE")):
         pytest.skip(
             "set MA_2113_FIXTURE to unmodified Music Assistant 2.11.3 package source"
@@ -169,11 +169,18 @@ def test_2113_keeps_the_stock_fifo_fix_and_uses_a_450_ms_target(root: Path):
     for relative in stage.STOCK:
         (root / relative).write_bytes((Path(fixture) / relative).read_bytes())
     before = snapshot(root)
+    for relative, hunks in stage.patch_hunks(PLAYER, "2.11.3").items():
+        (root / relative).write_bytes(stage.transform(before[relative], hunks))
+    assert run(root, "--check").returncode == 1
     assert run(root, "--apply").returncode == 0
     assert run(root, "--check").returncode == 0
     installed = (root / stage.PULSE_CAPTURE).read_text()
-    assert 'env["PULSE_LATENCY_MSEC"] = "450"' in installed
-    assert "fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, _FIFO_CAPACITY)" in installed
+    assert 'env["PULSE_LATENCY_MSEC"] = "280"' in installed
+    assert (
+        '16384 if name_prefix == "spotify_connect_02_1a_2b_3c_4d_5e" else _FIFO_CAPACITY'
+        in installed
+    )
+    assert "fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, capacity)" in installed
     assert run(root, "--rollback").returncode == 0
     assert snapshot(root) == before
 

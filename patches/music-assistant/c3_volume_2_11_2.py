@@ -160,6 +160,33 @@ def install(
     patched = set()
     stock = STOCK | {PULSE_CAPTURE: CAPTURE_BUILDS[version][0]}
     for relative, hunks in patch_hunks(configured_id, version).items():
+        previous_hunks = None
+        if relative == PULSE_CAPTURE and version == "2.11.3":
+            previous_hunks = hunks
+            c3_sink = "spotify_connect_" + configured_id.replace(":", "_")
+            resize_fifo = (
+                f'        capacity = 16384 if name_prefix == "{c3_sink}" else _FIFO_CAPACITY\n'
+                "        _set_fifo_capacity(fifo_path, capacity)\n"
+            )
+            hunks = [
+                *hunks,
+                (
+                    'env["PULSE_LATENCY_MSEC"] = "450"',
+                    'env["PULSE_LATENCY_MSEC"] = "280"',
+                ),
+                (
+                    "        _set_fifo_capacity(fifo_path)\n",
+                    resize_fifo,
+                ),
+                (
+                    "def _set_fifo_capacity(fifo_path: Path) -> None:",
+                    "def _set_fifo_capacity(fifo_path: Path, capacity: int) -> None:",
+                ),
+                (
+                    "fcntl.F_SETPIPE_SZ, _FIFO_CAPACITY)",
+                    "fcntl.F_SETPIPE_SZ, capacity)",
+                ),
+            ]
         path = root / relative
         if not path.resolve().is_relative_to(root):
             raise ValueError("source resolves outside the package root")
@@ -167,13 +194,19 @@ def install(
         if digest(current) == stock[relative]:
             kind, original = "stock", current
         else:
-            original = transform(current, hunks, reverse=True)
+            kind = "patched"
+            try:
+                original = transform(current, hunks, reverse=True)
+            except ValueError:
+                if previous_hunks is None:
+                    raise
+                original = transform(current, previous_hunks, reverse=True)
+                kind = "previous"
             if digest(original) != stock[relative]:
                 raise ValueError(f"unrecognized source: {relative}")
-            kind = "patched"
         candidate = transform(original, hunks)
         compile(candidate, str(relative), "exec")
-        if current not in (original, candidate):
+        if current not in (original, candidate) and kind != "previous":
             raise ValueError(f"unexpected patched source: {relative}")
         backup = path.with_name(path.name + BACKUP_SUFFIX)
         if backup.exists() or backup.is_symlink():
