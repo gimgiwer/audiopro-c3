@@ -1,6 +1,7 @@
 # Build artifacts
 /bin/
 /tools/i2s-status/target/
+/openwrt/package/utils/mcud/native/target/
 *.o
 *.bin
 *.elf
