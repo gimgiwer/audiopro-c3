@@ -49,6 +49,8 @@ install -m 755 "$repo/openwrt/package/utils/mcud/files/mcud.init" "$root/etc/ini
 install -m 600 "$repo/openwrt/package/utils/mcud/files/mcud.config" "$root/etc/config/mcud"
 install -m 755 "$repo/files/etc/init.d/"{profile,profile-early,librespot} "$root/etc/init.d/"
 install -m 644 "$repo/files/etc/config/"{profile,librespot,dropbear} "$root/etc/config/"
+# This image always contains Rust mcud and the C3 mixer in librespot.
+sed -i "s/option mixer 'alsa'/option mixer 'c3'/" "$root/etc/config/librespot"
 install -m 755 "$repo/files/etc/uci-defaults/99-network-init" "$root/etc/uci-defaults/99-network-init"
 install -m 755 "$repo/files/usr/bin/"{profile-auto,ha_ducking.sh,player_control.sh,smart_alarm.sh} "$root/usr/bin/"
 

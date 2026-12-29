@@ -30,14 +30,14 @@ image but leaves much less room for the overlay.
 
 ```sh
 ./build.sh
-ls bin/targets/ramips/mt76x8/*-squashfs-sysupgrade.bin
+ls openwrt-src/c3-native/audiopro-c3-*-sysupgrade.bin
 ```
 
 **Already running this firmware** — normal sysupgrade:
 
 ```sh
-scp openwrt-ramips-mt76x8-audiopro_c3-squashfs-sysupgrade.bin root@<ip>:/tmp/
-ssh root@<ip> 'sysupgrade -n /tmp/openwrt-*-sysupgrade.bin'
+scp audiopro-c3-*-sysupgrade.bin root@<ip>:/tmp/
+ssh root@<ip> 'sysupgrade -T /tmp/audiopro-c3-*-sysupgrade.bin && sysupgrade /tmp/audiopro-c3-*-sysupgrade.bin'
 ```
 
 `-n` drops settings. Without it, sysupgrade keeps `/etc/config`, which will

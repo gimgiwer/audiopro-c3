@@ -29,6 +29,7 @@ else
 fi
 
 cd "$SRC"
+SRC="$(pwd -P)"
 
 say "feeds"
 # Feed revisions are pinned by feeds.conf.default in the release tag itself,
@@ -53,13 +54,21 @@ grep -q 'CONFIG_TARGET_ramips_mt76x8_DEVICE_audiopro_c3=y' .config || {
 say "building (this takes a while on a first run)"
 make -j"$(nproc)"
 
+say "building the Rust speaker supervisor"
+BASE_IMAGE="$SRC/bin/targets/ramips/mt76x8/openwrt-ramips-mt76x8-audiopro_c3-squashfs-sysupgrade.bin"
+BUILD_OUTPUT="$SRC/c3-native"
+mkdir -p "$BUILD_OUTPUT"
+OPENWRT_BUILDROOT="$SRC" "$REPO_ROOT/tools/build_mcud_rust.sh" "$BUILD_OUTPUT/mcud"
+BASE_SHA=$(sha256sum "$BASE_IMAGE" | cut -d' ' -f1)
+say "packaging the native image"
+NATIVE_IMAGE="$BUILD_OUTPUT/audiopro-c3-$(date -u +%Y%m%dT%H%M%SZ)-sysupgrade.bin"
+C3_BASE_SHA256="$BASE_SHA" "$REPO_ROOT/scripts/repack_c3_image.sh" "$BASE_IMAGE" "$SRC" "$BUILD_OUTPUT/mcud" "$NATIVE_IMAGE"
 say "output"
-ls -la bin/targets/ramips/mt76x8/*.bin 2>/dev/null || {
-    echo "no image produced" >&2; exit 1; }
+ls -lh "$NATIVE_IMAGE" "$NATIVE_IMAGE.sha256"
 
 cat <<'EOF'
 
-Flash the *-squashfs-sysupgrade.bin.
+Flash the native audiopro-c3-*-sysupgrade.bin from c3-native/.
 
 First time onto stock, or recovering a brick: use the Breed bootloader web
 recovery, not sysupgrade. Read docs/FLASHING.md first - the layout in dts/
