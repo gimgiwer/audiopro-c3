@@ -22,6 +22,8 @@ The check returns 0 for the current patch, 1 for the stock sources or the previo
 
 The tool checks files on disk and does not restart MA. When playback is idle, restart Music Assistant once after the complete replacement or rollback. Home Assistant add-on updates recreate the container and remove the patch. Reapply it on a supported version after an update. The guidance below for 2.10.16 uses a separate installer.
 
+If the installer stops during replacement, rerun `--check`. With all stock backups present and verified, an exact partial installation returns `1` and `--apply` completes it. Other partial installations without the full backup set still require `--rollback` before `--apply`. The older three-module patch can still be upgraded directly.
+
 ```sh
 MA_2112_FIXTURE=/path/to/2.11.2/site-packages MA_2113_FIXTURE=/path/to/2.11.3/site-packages python -m pytest -q patches/music-assistant/test_c3_volume_2_11_2.py patches/music-assistant/test_c3_volume_2112_install.py
 ```

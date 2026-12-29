@@ -147,6 +147,64 @@ def test_existing_candidate_and_partial_install_have_safe_rollback(root: Path):
     assert snapshot(root) == before
 
 
+def test_apply_resumes_after_interruption_with_verified_backups(root: Path):
+    before = snapshot(root)
+    interrupted = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import os
+import sys
+from pathlib import Path
+import c3_volume_2_11_2 as stage
+
+replace = stage.replace_regular
+
+def replace_then_exit(path, before, after):
+    replace(path, before, after)
+    os._exit(73)
+
+stage.replace_regular = replace_then_exit
+stage.install("--apply", Path(sys.argv[1]), sys.argv[2])
+""",
+            str(root),
+            PLAYER,
+        ],
+        cwd=Path(stage.__file__).parent,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert interrupted.returncode == 73, interrupted.stderr
+    partial = snapshot(root)
+    assert sum(data != before[path] for path, data in partial.items()) == 1
+    backup = next(root.rglob("*" + stage.BACKUP_SUFFIX))
+    moved = backup.rename(root / "withheld-backup")
+    assert run(root, "--check").returncode == 2
+    assert run(root, "--apply").returncode == 2
+    assert snapshot(root) == partial
+    assert not backup.exists()
+    moved.rename(backup)
+    assert run(root, "--check").returncode == 1
+    assert run(root, "--apply").returncode == 0
+    assert run(root, "--check").returncode == 0
+    assert run(root, "--rollback").returncode == 0
+    assert snapshot(root) == before
+
+
+def test_backup_stays_unpublished_when_sync_fails(root: Path, monkeypatch):
+    def fail_sync(_fd):
+        raise OSError("simulated sync failure")
+
+    monkeypatch.setattr(stage.os, "fsync", fail_sync)
+    with pytest.raises(OSError, match="simulated sync failure"):
+        stage.install("--apply", root, PLAYER)
+    assert not list(root.rglob("*" + stage.BACKUP_SUFFIX))
+
+
 def test_upgrade_only_replaces_the_capture_helper(root: Path):
     for relative, hunks in stage.patch_hunks(PLAYER).items():
         if relative != stage.PULSE_CAPTURE:

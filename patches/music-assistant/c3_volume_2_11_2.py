@@ -155,6 +155,14 @@ def replace_regular(path: Path, before: bytes, after: bytes) -> None:
             staged_path.unlink(missing_ok=True)
 
 
+def save_backup(path: Path, original: bytes) -> None:
+    with NamedTemporaryFile(dir=path.parent) as staged:
+        staged.write(original)
+        staged.flush()
+        os.fsync(staged.fileno())
+        os.link(staged.name, path)
+
+
 def install(
     action: str, root: Path, configured_id: str, version: str = "2.11.2"
 ) -> int:
@@ -241,7 +249,7 @@ def install(
         if backup.exists() or backup.is_symlink():
             if read_regular(backup) != original:
                 raise ValueError(f"backup drift: {relative}")
-        elif action == "--apply":
+        elif action != "--rollback":
             backups[backup] = original
         if kind == "patched" or (
             kind == "previous" and relative in (SPOTIFY_PROVIDER, SOLOIST_BACKEND)
@@ -249,20 +257,18 @@ def install(
             patched.add(relative)
         files[path] = current, original if action == "--rollback" else candidate
         print(f"{kind}: {relative} {digest(current)}")
-    # Accept the previous three-module patch so upgrades only replace the capture helper.
+    # A complete set of verified backups also permits retrying an interrupted apply.
     if (
         patched
         and patched not in (STOCK.keys(), STOCK.keys() - {PULSE_CAPTURE})
+        and backups
         and action != "--rollback"
     ):
         raise ValueError("partial installation; restore it with --rollback")
     if action == "--check":
         return 0 if all(before == after for before, after in files.values()) else 1
     for backup, original in backups.items():
-        with backup.open("xb") as file:
-            file.write(original)
-            file.flush()
-            os.fsync(file.fileno())
+        save_backup(backup, original)
     applied = []
     try:
         for path, (before, after) in files.items():
