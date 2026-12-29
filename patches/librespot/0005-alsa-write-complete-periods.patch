@@ -1,0 +1,122 @@
+diff --git a/playback/src/audio_backend/alsa.rs b/playback/src/audio_backend/alsa.rs
+index bd2b4bf..9deac5c 100644
+--- a/playback/src/audio_backend/alsa.rs
++++ b/playback/src/audio_backend/alsa.rs
+@@ -484,29 +484,98 @@ impl AlsaSink {
+     pub const NAME: &'static str = "alsa";
+
+     fn write_buf(&mut self) -> SinkResult<()> {
+-        if self.pcm.is_some() {
+-            let write_result = {
+-                let pcm = self.pcm.as_mut().ok_or(AlsaError::NotConnected)?;
+-
+-                match pcm.io_bytes().writei(&self.period_buffer) {
+-                    Ok(_) => Ok(()),
+-                    Err(e) => {
+-                        // Capture and log the original error as a warning, and then try to recover.
+-                        // If recovery fails then forward that error back to player.
+-                        warn!("Error writing from AlsaSink buffer to PCM, trying to recover, {e}");
++        let result = {
++            let pcm = self.pcm.as_ref().ok_or(AlsaError::NotConnected)?;
++            let io = pcm.io_bytes();
++            write_period(
++                &self.period_buffer,
++                pcm.frames_to_bytes(1) as usize,
++                |remaining| io.writei(remaining),
++                |error| {
++                    warn!("Error writing from AlsaSink buffer to PCM, trying to recover, {error}");
++                    pcm.try_recover(error, false)
++                },
++            )
++        };
++        self.period_buffer.clear();
++        result.map_err(|error| {
++            self.pcm = None;
++            AlsaError::OnWrite(error).into()
++        })
++    }
++}
+
+-                        pcm.try_recover(e, false).map_err(AlsaError::OnWrite)
+-                    }
++fn write_period(
++    mut remaining: &[u8],
++    frame_bytes: usize,
++    mut write: impl FnMut(&[u8]) -> Result<usize, alsa::Error>,
++    recover: impl FnOnce(alsa::Error) -> Result<(), alsa::Error>,
++) -> Result<(), alsa::Error> {
++    let mut recover = Some(recover);
++    while !remaining.is_empty() {
++        match write(remaining) {
++            Ok(frames) => {
++                let written = frames.saturating_mul(frame_bytes);
++                if written == 0 || written > remaining.len() {
++                    return Err(alsa::Error::new("snd_pcm_writei", libc::EIO));
+                 }
+-            };
+-
+-            if let Err(e) = write_result {
+-                self.pcm = None;
+-                return Err(e.into());
++                remaining = &remaining[written..];
++            }
++            Err(error) => {
++                let Some(recover) = recover.take() else {
++                    return Err(error);
++                };
++                recover(error)?;
+             }
+         }
++    }
++    Ok(())
++}
+
+-        self.period_buffer.clear();
+-        Ok(())
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn partial_write_and_recovery_retry_only_unwritten_frames() {
++        let mut calls = Vec::new();
++        let mut results = [Ok(1), Err(alsa::Error::new("test", libc::EPIPE)), Ok(2)].into_iter();
++        write_period(
++            b"abcdef",
++            2,
++            |remaining| {
++                calls.push(remaining.to_vec());
++                results.next().expect("one result per write")
++            },
++            |error| {
++                assert_eq!(error.errno(), libc::EPIPE);
++                Ok(())
++            },
++        )
++        .unwrap();
++        assert_eq!(calls, [b"abcdef".as_slice(), b"cdef", b"cdef"]);
++    }
++
++    #[test]
++    fn repeated_failure_stops_after_one_recovery() {
++        let mut writes = 0;
++        let result = write_period(
++            b"ab",
++            2,
++            |_| {
++                writes += 1;
++                Err(alsa::Error::new("test", libc::EPIPE))
++            },
++            |_| Ok(()),
++        );
++        assert_eq!(result.unwrap_err().errno(), libc::EPIPE);
++        assert_eq!(writes, 2);
++    }
++
++    #[test]
++    fn zero_progress_cannot_spin_or_succeed() {
++        let error =
++            write_period(b"abcd", 4, |_| Ok(0), |_| panic!("no error to recover")).unwrap_err();
++        assert_eq!(error.errno(), libc::EIO);
+     }
+ }
