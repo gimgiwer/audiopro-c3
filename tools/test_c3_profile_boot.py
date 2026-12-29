@@ -34,6 +34,7 @@ list_contains() {
     return 1
 }
 logger() { :; }
+sleep() { :; }
 """
 
 PROCD = r"""
@@ -46,11 +47,21 @@ procd_close_service() {
 }
 procd_open_instance() { :; }
 procd_close_instance() { :; }
-procd_running() { test -f "/tmp/running-$1"; }
+procd_running() {
+    if [ -f "/tmp/stopping-$1" ]; then
+        rm -f "/tmp/stopping-$1" "/tmp/running-$1"
+        return 0
+    fi
+    test -f "/tmp/running-$1"
+}
 procd_lock() { :; }
 procd_kill() {
     test ! -f "/tmp/refuse-stop-$1" || return 1
-    rm -f "/tmp/running-$1"
+    if [ -f "/tmp/async-stop-$1" ]; then
+        : >"/tmp/stopping-$1"
+    else
+        rm -f "/tmp/running-$1"
+    fi
     printf 'stop %s\n' "$1" >> /tmp/trace
 }
 procd_set_param() {
@@ -256,7 +267,10 @@ rm -f /tmp/commits
 step 100
 step 219
 test -e /tmp/running-squeezelite
+# procd can report the instance alive briefly after a stop request.
+: > /tmp/async-stop-squeezelite
 step 220
+rm -f /tmp/async-stop-squeezelite
 test ! -e /tmp/running-squeezelite
 test -e /tmp/running-librespot
 test "$(head -n 1 /tmp/trace)" = 'stop squeezelite'

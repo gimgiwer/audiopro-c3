@@ -46,7 +46,7 @@ set_enabled() {
 }
 
 set_service() {
-	local svc="$1" enabled="$2" script="/etc/init.d/$1"
+	local svc="$1" enabled="$2" script="/etc/init.d/$1" seconds=0
 	[ -x "$script" ] || return 0
 	set_enabled "$svc" "$enabled"
 	if [ "$enabled" -eq 1 ]; then
@@ -54,9 +54,14 @@ set_service() {
 		"$script" running 2>/dev/null || "$script" start
 	else
 		[ "$automatic" = 1 ] || "$script" disable 2>/dev/null
-		"$script" running 2>/dev/null && "$script" stop
-		# A failed stop must not leave two renderers owning the output.
-		"$script" running 2>/dev/null && return 1
+		if "$script" running 2>/dev/null; then
+			"$script" stop || return 1
+			while "$script" running 2>/dev/null; do
+				[ "$seconds" -lt 20 ] || return 1
+				sleep 1
+				seconds=$((seconds + 1))
+			done
+		fi
 		return 0
 	fi
 }
@@ -66,34 +71,18 @@ apply() {
 	automatic="$(uci -q get profile.main.auto)"
 
 	config_load profile
-	config_get mode main mode standalone
+	config_get mode main mode smarthome
 	config_get list main disable ""
 
+	# stop the old path before preparing the volume owner for the new path
 	if [ "$mode" = "smarthome" ]; then
 		for svc in $list; do
 			set_service "$svc" 0 || return 1
 		done
-		set_service squeezelite 1 || return 1
 	else
-		# Drop the MA renderer before the local Connect/AirPlay/DLNA services
-		# start. Reverse transitions already stop the local services first.
 		set_service squeezelite 0 || return 1
-		for svc in $list; do
-			if [ "$automatic" = 1 ]; then
-				case "$svc" in
-				dbus | avahi-daemon | librespot | shairport-sync | mpd | upmpdcli) ;;
-				*)
-					set_service "$svc" 0 || return 1
-					continue
-					;;
-				esac
-			fi
-			set_service "$svc" 1 || return 1
-		done
 	fi
 
-	# With no rival source there is no reason to ever hand the level back to
-	# Master, so tell mcud. Only on a real change - this also runs on every boot.
 	want=0
 	[ "$mode" = "smarthome" ] && want=1
 	have="$(uci -q get mcud.main.ma_owns_volume)"
@@ -108,6 +97,23 @@ apply() {
 			fi
 			/etc/init.d/mcud restart || return 1
 		fi
+	fi
+
+	if [ "$mode" = "smarthome" ]; then
+		set_service squeezelite 1 || return 1
+	else
+		for svc in $list; do
+			if [ "$automatic" = 1 ]; then
+				case "$svc" in
+				dbus | avahi-daemon | librespot | shairport-sync | mpd | upmpdcli) ;;
+				*)
+					set_service "$svc" 0 || return 1
+					continue
+					;;
+				esac
+			fi
+			set_service "$svc" 1 || return 1
+		done
 	fi
 
 	logger -t profile "$mode"
