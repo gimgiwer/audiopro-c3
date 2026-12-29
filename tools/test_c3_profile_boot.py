@@ -310,6 +310,18 @@ rm -f /tmp/audiopro_meta.json
 snapshot='{"source":"wifi"}'
 if idle; then exit 1; fi
 unset -f ubus jsonfilter
+: > /tmp/spotify-mute
+uci -q set librespot.main.mixer=c3
+PLAYER_EVENT=playing /usr/bin/spotify_event_handler.sh
+reject '^set_mute$' /tmp/spotify-mute
+uci -q set librespot.main.mixer=alsa
+PLAYER_EVENT=playing /usr/bin/spotify_event_handler.sh
+grep -qx 'set_mute' /tmp/spotify-mute
+: > /tmp/spotify-mute
+uci -q set librespot.main.mixer=
+PLAYER_EVENT=start /usr/bin/spotify_event_handler.sh
+grep -qx 'set_mute' /tmp/spotify-mute
+uci -q set librespot.main.mixer=c3
 reachable=0
 active=0
 ma_reachable() { test "$reachable" = 1; }
@@ -485,6 +497,8 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         executable=True,
     )
     put(tmp / "boot-test", REPLAY)
+    put(tmp / "ubus", '#!/bin/sh\necho "$3" >> /tmp/spotify-mute\n', executable=True)
+    put(tmp / "audio_arbiter", "#!/bin/sh\nexit 0\n", executable=True)
     probe = (REPO / "files/usr/bin/profile-auto").read_text()
     put(
         tmp / "profile-auto",
@@ -550,8 +564,15 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         ("librespot", "/usr/bin/librespot"),
         ("boot-test", "/test"),
         ("profile-auto", "/profile-auto"),
+        ("ubus", "/usr/bin/ubus"),
+        ("audio_arbiter", "/usr/bin/audio_arbiter.sh"),
     ):
         cmd += ["--ro-bind", str(tmp / name), destination]
+    cmd += [
+        "--ro-bind",
+        str(REPO / "files/usr/bin/spotify_event_handler.sh"),
+        "/usr/bin/spotify_event_handler.sh",
+    ]
     subprocess.run(
         cmd + ["/bin/sh", "/test"],
         check=True,

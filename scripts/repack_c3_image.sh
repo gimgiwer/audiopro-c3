@@ -52,7 +52,7 @@ install -m 644 "$repo/files/etc/config/"{profile,librespot,dropbear} "$root/etc/
 # This image always contains Rust mcud and the C3 mixer in librespot.
 sed -i "s/option mixer 'alsa'/option mixer 'c3'/" "$root/etc/config/librespot"
 install -m 755 "$repo/files/etc/uci-defaults/99-network-init" "$root/etc/uci-defaults/99-network-init"
-install -m 755 "$repo/files/usr/bin/"{profile-auto,ha_ducking.sh,player_control.sh,smart_alarm.sh} "$root/usr/bin/"
+install -m 755 "$repo/files/usr/bin/"{profile-auto,ha_ducking.sh,player_control.sh,smart_alarm.sh,spotify_event_handler.sh} "$root/usr/bin/"
 
 "$host/mksquashfs4" "$root" "$build/root.squashfs" -processors 5 -noappend -nopad -root-owned \
     -comp xz -Xpreset 9 -Xe -Xlc 0 -Xlp 2 -Xpb 2 -b 256K -no-xattrs \
@@ -69,7 +69,7 @@ PATH="$host:$PATH" "$host/ucert" -V -c "$build/firmware.ucert" -P "$root/etc/opk
 cp "$unsigned" "$signed"
 "$host/fwtool" -S "$build/firmware.ucert" "$signed"
 [ "$(stat -c %s "$signed")" -lt 16449536 ]
-for item in usr/bin/mcud usr/bin/librespot usr/bin/profile-auto etc/init.d/profile etc/init.d/mcud usr/bin/ha_ducking.sh usr/bin/player_control.sh usr/bin/smart_alarm.sh; do
+for item in usr/bin/mcud usr/bin/librespot usr/bin/profile-auto etc/init.d/profile etc/init.d/mcud usr/bin/ha_ducking.sh usr/bin/player_control.sh usr/bin/smart_alarm.sh usr/bin/spotify_event_handler.sh; do
     expected=$(sha256sum "$root/$item" | cut -d' ' -f1)
     actual=$("$host/unsquashfs4" -o "$offset" -cat "$signed" "$item" | sha256sum | cut -d' ' -f1)
     [ "$expected" = "$actual" ]
