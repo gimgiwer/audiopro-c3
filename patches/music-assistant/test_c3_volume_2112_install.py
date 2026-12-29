@@ -1,0 +1,160 @@
+"""Exercise the guarded 2.11.2 installer against exact offline package sources."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import c3_volume_2_11_2 as stage
+import pytest
+
+PLAYER = "02:1a:2b:3c:4d:5e"
+OTHER = "02:1a:2b:3c:4d:6f"
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    if not (fixture := os.getenv("MA_2112_FIXTURE")):
+        pytest.skip(
+            "set MA_2112_FIXTURE to unmodified Music Assistant 2.11.2 package source"
+        )
+    metadata = tmp_path / "music_assistant-2.11.2.dist-info" / "METADATA"
+    metadata.parent.mkdir()
+    metadata.write_text("Name: music_assistant\nVersion: 2.11.2\n")
+    for relative, expected in stage.STOCK.items():
+        blob = (Path(fixture) / relative).read_bytes()
+        assert stage.digest(blob) == expected
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(blob)
+        path.chmod(0o640)
+    return tmp_path
+
+
+def run(root: Path, action: str, player: str = PLAYER) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(Path(stage.__file__)),
+            action,
+            "--root",
+            str(root),
+            "--player-id",
+            player,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+
+
+def snapshot(root: Path) -> dict:
+    return {relative: (root / relative).read_bytes() for relative in stage.STOCK}
+
+
+def test_apply_check_and_rollback_preserve_sources_and_modes(root: Path):
+    before = snapshot(root)
+    assert run(root, "--check").returncode == 1
+    assert not list(root.rglob("*" + stage.BACKUP_SUFFIX))
+    assert run(root, "--apply", PLAYER.upper()).returncode == 0
+    assert run(root, "--check").returncode == 0
+    assert run(root, "--apply").returncode == 0
+    result = subprocess.run(
+        ["patch", "--batch", "--dry-run", "--reverse", "-p1", "-d", str(root)],
+        input=stage.PATCH.read_bytes().replace(
+            stage.EXAMPLE_ID.encode(), PLAYER.encode()
+        ),
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    for relative in stage.STOCK:
+        path = root / relative
+        assert path.stat().st_mode & 0o777 == 0o640
+        assert (
+            path.with_name(path.name + stage.BACKUP_SUFFIX).read_bytes()
+            == before[relative]
+        )
+        if relative != Path(
+            "music_assistant/providers/spotify_connect/soloist/backend.py"
+        ):
+            assert PLAYER.encode() in path.read_bytes()
+            assert stage.EXAMPLE_ID.encode() not in path.read_bytes()
+    assert run(root, "--rollback").returncode == 0
+    assert run(root, "--rollback").returncode == 0
+    assert snapshot(root) == before
+    assert run(root, "--check").returncode == 1
+
+
+@pytest.mark.parametrize(
+    "problem", ["version", "source", "backup", "symlink", "player-id"]
+)
+def test_unknown_inputs_are_rejected_without_writes(root: Path, problem: str):
+    path = root / next(iter(stage.STOCK))
+    player = PLAYER
+    if problem == "version":
+        metadata = root / "music_assistant-2.11.2.dist-info" / "METADATA"
+        metadata.write_text("Name: music_assistant\nVersion: 2.11.3\n")
+    elif problem == "source":
+        path.write_bytes(path.read_bytes() + b"\n# unrelated edit\n")
+    elif problem == "backup":
+        path.with_name(path.name + stage.BACKUP_SUFFIX).write_bytes(
+            b"not the stock module"
+        )
+    elif problem == "symlink":
+        target = root / "unexpected-source.py"
+        target.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(target)
+    else:
+        player = "02:11:22:33:44:55;unexpected"
+    before = snapshot(root)
+    result = run(root, "--apply", player)
+    assert result.returncode == 2
+    expected = {
+        "version": "expected exactly one MA 2.11.2",
+        "source": "source",
+        "backup": "backup drift",
+        "symlink": "not a regular file",
+        "player-id": "player ID must contain",
+    }
+    assert expected[problem] in result.stderr
+    assert snapshot(root) == before
+    if problem != "backup":
+        assert not list(root.rglob("*" + stage.BACKUP_SUFFIX))
+
+
+def test_existing_candidate_and_partial_install_have_safe_rollback(root: Path):
+    before = snapshot(root)
+    for relative, hunks in stage.patch_hunks(PLAYER).items():
+        (root / relative).write_bytes(stage.transform(before[relative], hunks))
+    assert run(root, "--check").returncode == 0
+    assert run(root, "--check", OTHER).returncode == 2
+    assert not list(root.rglob("*" + stage.BACKUP_SUFFIX))
+    first = next(iter(stage.STOCK))
+    (root / first).write_bytes(before[first])
+    assert run(root, "--check").returncode == 2
+    assert run(root, "--apply").returncode == 2
+    assert run(root, "--rollback").returncode == 0
+    assert snapshot(root) == before
+
+
+def test_write_failure_restores_previously_replaced_modules(root: Path, monkeypatch):
+    before = snapshot(root)
+    second = list(stage.patch_hunks(PLAYER))[1]
+    replace = stage.replace_regular
+
+    def fail_second(path, previous, updated):
+        if path == root / second:
+            raise OSError("test write failure")
+        replace(path, previous, updated)
+
+    monkeypatch.setattr(stage, "replace_regular", fail_second)
+    with pytest.raises(OSError, match="test write failure"):
+        stage.install("--apply", root, PLAYER)
+    assert snapshot(root) == before

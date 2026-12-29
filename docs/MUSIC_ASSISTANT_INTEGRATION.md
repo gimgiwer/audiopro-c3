@@ -4,12 +4,22 @@ The C3 plays audio over Slimproto. Its panel sends transport commands over the L
 
 ## Volume on Music Assistant 2.11.2
 
-The [2.11.2 volume patch](../patches/music-assistant/c3_volume_2_11_2.patch) routes C3 LMS volume writes through the player controller and prevents concurrent Spotify and panel updates from taking the volume locks in opposite orders. It also suppresses late Soloist echoes during rapid changes. Substitute the configured C3 Slimproto player ID for the example ID `02:00:00:00:00:57` before applying the patch to an exact 2.11.2 source tree. Use it with `sync_spotify` for direct C3 sessions.
+The [2.11.2 volume patch](../patches/music-assistant/c3_volume_2_11_2.patch) routes C3 LMS volume writes through the player controller and prevents concurrent Spotify and panel updates from taking the volume locks in opposite orders. It also suppresses late Soloist echoes during rapid changes. Use it with `sync_spotify` for direct C3 sessions.
 
-Run the regression tests against an untouched package directory before deploying. Keep the original three patched files and restart Music Assistant once after all replacements have been validated. An add-on update can replace the patch. The guidance below for 2.10.16 uses a separate installer.
+Keep [the installer](../patches/music-assistant/c3_volume_2_11_2.py) beside its `.patch` file and run it with Python from the MA environment. Pass the configured C3 Slimproto MAC address as `--player-id`; the installer substitutes it for the public example ID. `--root` can select an offline `site-packages` directory containing the MA package metadata.
 
 ```sh
-MA_2112_FIXTURE=/path/to/stock/site-packages python -m pytest -q patches/music-assistant/test_c3_volume_2_11_2.py
+python c3_volume_2_11_2.py --check --player-id 02:00:00:00:00:57
+python c3_volume_2_11_2.py --apply --player-id 02:00:00:00:00:57
+python c3_volume_2_11_2.py --rollback --player-id 02:00:00:00:00:57
+```
+
+The check returns 0 for the exact patch, 1 for the verified stock sources, and 2 for an unsupported version, changed source, invalid ID or partial installation. It verifies MA 2.11.2 and all three source hashes before applying changes. Apply keeps one stock copy per module, preserves permissions and restores replaced modules if a write fails. Rollback accepts a known partial installation and can recover the verified stock source from the exact patch when an earlier installation has no backup. Check and apply refuse a different configured player ID on an already patched installation.
+
+The tool checks files on disk and does not restart MA. When playback is idle, restart Music Assistant once after the complete replacement or rollback. An add-on update can replace the patch, so recheck it after updates. The guidance below for 2.10.16 uses a separate installer.
+
+```sh
+MA_2112_FIXTURE=/path/to/stock/site-packages python -m pytest -q patches/music-assistant/test_c3_volume_2_11_2.py patches/music-assistant/test_c3_volume_2112_install.py
 ```
 
 ## Restore the panel buttons
