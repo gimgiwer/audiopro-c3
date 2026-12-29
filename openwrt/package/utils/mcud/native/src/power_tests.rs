@@ -110,7 +110,7 @@ fn held_duck_lock_and_paused_players_never_get_unducked() {
     std::fs::create_dir(&folder).unwrap();
     let path = folder.join("lock");
     let paused = folder.join("paused");
-    std::fs::write(&paused, b"\tairplay\r\n squeeze  not_tts ").unwrap();
+    std::fs::write(&paused, b" squeeze  not_tts ").unwrap();
 
     let file = std::fs::File::create_new(&path).unwrap();
     file.try_lock().unwrap();

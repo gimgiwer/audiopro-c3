@@ -9,51 +9,33 @@ CHIME="/usr/share/sounds/bell.wav"
 # before restoring a control somebody abandoned, and flock frees itself the
 # moment this process dies - even on SIGKILL.
 exec 9>/tmp/ha_ducking.lock
-flock -x 9 2>/dev/null || true
+flock -x 9 2>/dev/null || exit 1
 
-# librespot owns the Spotify stage (it is the phone's slider, not our parked
-# 100%), so that one has to be put back where it was instead of at max. Saved as
-# a raw value: amixer's percent is the raw fraction rounded down to an integer,
-# so a save/restore in percent walks the level down a step per announcement.
-SPOTIFY_SAVE=/tmp/ha_ducking.spotify
-
-spotify_level() {
-    sp=$(cat "$SPOTIFY_SAVE" 2>/dev/null)
-    case "$sp" in ''|*[!0-9]*) sp=255 ;; esac
-    echo "$sp"
-}
+# Retain the source levels, including zero and values below the duck level.
+FADER_STATE=/tmp/ha_ducking.levels
 
 duck_down() {
-    amixer -c 0 sget Spotify 2>/dev/null | sed -n 's/.*: \([0-9]*\) \[.*/\1/p' | head -1 > "$SPOTIFY_SAVE"
-    # Two steps instead of one hop, so the ear gets a hint of a ramp
-    amixer -q -c 0 sset Music 50% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify 50% 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 50% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 50% 2>/dev/null || true
-    amixer -q -c 0 sset UPnP 50% 2>/dev/null || true
-    amixer -q -c 0 sset Alarm 50% 2>/dev/null || true
-    amixer -q -c 0 sset Music 20% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify 20% 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 20% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 20% 2>/dev/null || true
-    amixer -q -c 0 sset UPnP 20% 2>/dev/null || true
-    amixer -q -c 0 sset Alarm 20% 2>/dev/null || true
+    local ctl raw
+    [ ! -r "$FADER_STATE" ] || return 0
+    for ctl in Music Spotify AirPlay Squeeze UPnP Alarm; do
+        raw=$(amixer -c 0 sget "$ctl" 2>/dev/null | sed -n 's/.*: \([0-9]*\) \[.*/\1/p' | head -1)
+        case "$raw" in '' | *[!0-9]*) continue ;; esac
+        printf '%s %s\n' "$ctl" "$raw"
+        amixer -q -c 0 sset "$ctl" "$((raw / 2))" 2>/dev/null || true
+        amixer -q -c 0 sset "$ctl" "$((raw / 5))" 2>/dev/null || true
+    done >"$FADER_STATE"
 }
 
 duck_up() {
-    sp=$(spotify_level)
-    amixer -q -c 0 sset Music 60% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify $(( sp * 6 / 10 )) 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 60% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 60% 2>/dev/null || true
-    amixer -q -c 0 sset UPnP 60% 2>/dev/null || true
-    amixer -q -c 0 sset Alarm 60% 2>/dev/null || true
-    amixer -q -c 0 sset Music 100% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify "$sp" 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 100% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 100% 2>/dev/null || true
-    amixer -q -c 0 sset UPnP 100% 2>/dev/null || true
-    amixer -q -c 0 sset Alarm 100% 2>/dev/null || true
+    local ctl raw
+    [ -r "$FADER_STATE" ] || return 0
+    while read -r ctl raw; do
+        case "$ctl" in Music | Spotify | AirPlay | Squeeze | UPnP | Alarm) ;; *) continue ;; esac
+        case "$raw" in '' | *[!0-9]*) continue ;; esac
+        amixer -q -c 0 sset "$ctl" "$((raw * 6 / 10))" 2>/dev/null || true
+        amixer -q -c 0 sset "$ctl" "$raw" 2>/dev/null || true
+    done <"$FADER_STATE"
+    rm -f "$FADER_STATE"
 }
 
 case "$ACTION" in

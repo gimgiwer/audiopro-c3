@@ -264,6 +264,7 @@ pub(crate) struct Panel {
     pub(crate) source: Source,
     confirmed_source: Option<Source>,
     pub(crate) charging: bool,
+    pub(crate) charging_known: bool,
     pub(crate) standby: Option<bool>,
     pub(crate) battery_pct: i32,
     pub(crate) version: String,
@@ -281,6 +282,7 @@ impl Default for Panel {
             source: Source::Wifi,
             confirmed_source: None,
             charging: false,
+            charging_known: false,
             standby: None,
             battery_pct: 100,
             version: String::new(),
@@ -550,6 +552,7 @@ impl Panel {
 
     fn charge(&mut self, on: bool, out: &mut Vec<Action>) {
         self.charging = on;
+        self.charging_known = true;
         out.extend([Action::Activity, Action::Charge(on)]);
     }
 

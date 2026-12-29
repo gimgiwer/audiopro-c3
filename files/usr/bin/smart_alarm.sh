@@ -6,40 +6,37 @@ PID_FILE="/tmp/alarm.pid"
 STATE_FILE="/tmp/alarm_state.json"
 CRON_FILE="/etc/crontabs/root"
 PREV_VOL_FILE="/tmp/alarm_prev_vol"
-# librespot's own slider lives on the Spotify stage, so it has to come back where
-# the phone left it - raw, because amixer's percent is the rounded raw fraction
-# and restoring in percent walks the level down one step per alarm.
-PREV_SPOT_FILE="/tmp/alarm_prev_spotify"
+# Preserve the source faders at their exact pre-alarm levels.
+PREV_FADERS_FILE="/tmp/alarm_prev_faders"
 
 wake_hardware() {
     if [ -p /tmp/mcu_cmd_fifo ]; then
-        printf "AXX+POW+000\n" > /tmp/mcu_cmd_fifo 2>/dev/null || true
-        printf "AXX+MUT+000\n" > /tmp/mcu_cmd_fifo 2>/dev/null || true
+        printf "AXX+POW+000\n" >/tmp/mcu_cmd_fifo 2>/dev/null || true
+        printf "AXX+MUT+000\n" >/tmp/mcu_cmd_fifo 2>/dev/null || true
     fi
 }
 
 duck_down_hard() {
-    amixer -c 0 sget Spotify 2>/dev/null | sed -n 's/.*: \([0-9]*\) \[.*/\1/p' | head -1 > "$PREV_SPOT_FILE"
-    # Completely suppress or heavily mute background music streams
-    amixer -q -c 0 sset Music 0% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify 0% 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 0% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 0% 2>/dev/null || true
+    local ctl raw
+    [ ! -r "$PREV_FADERS_FILE" ] || return 0
+    for ctl in Music Spotify AirPlay Squeeze; do
+        raw=$(amixer -c 0 sget "$ctl" 2>/dev/null | sed -n 's/.*: \([0-9]*\) \[.*/\1/p' | head -1)
+        case "$raw" in '' | *[!0-9]*) continue ;; esac
+        printf '%s %s\n' "$ctl" "$raw"
+        amixer -q -c 0 sset "$ctl" 0% 2>/dev/null || true
+    done >"$PREV_FADERS_FILE"
 }
 
 duck_restore() {
-    local sp=$(cat "$PREV_SPOT_FILE" 2>/dev/null)
-    case "$sp" in ''|*[!0-9]*) sp=255 ;; esac
-    rm -f "$PREV_SPOT_FILE"
-    # Smoothly restore background music channels
-    amixer -q -c 0 sset Music 50% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify $(( sp * 6 / 10 )) 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 50% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 50% 2>/dev/null || true
-    amixer -q -c 0 sset Music 100% 2>/dev/null || true
-    amixer -q -c 0 sset Spotify "$sp" 2>/dev/null || true
-    amixer -q -c 0 sset AirPlay 100% 2>/dev/null || true
-    amixer -q -c 0 sset Squeeze 100% 2>/dev/null || true
+    local ctl raw
+    [ -r "$PREV_FADERS_FILE" ] || return 0
+    while read -r ctl raw; do
+        case "$ctl" in Music | Spotify | AirPlay | Squeeze) ;; *) continue ;; esac
+        case "$raw" in '' | *[!0-9]*) continue ;; esac
+        amixer -q -c 0 sset "$ctl" "$((raw * 6 / 10))" 2>/dev/null || true
+        amixer -q -c 0 sset "$ctl" "$raw" 2>/dev/null || true
+    done <"$PREV_FADERS_FILE"
+    rm -f "$PREV_FADERS_FILE"
 }
 
 set_hw_volume() {

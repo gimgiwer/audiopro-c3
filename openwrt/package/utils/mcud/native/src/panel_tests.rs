@@ -311,6 +311,7 @@ fn battery_replay_keeps_reports_smoothing_and_charge_events() {
     );
     r.expect(1000, "MCU+BAT++ON", &[Activity, Charge(true)]);
     assert!(r.panel.charging);
+    assert!(r.panel.charging_known);
     r.expect(
         1000,
         "MCU+BAT+021",

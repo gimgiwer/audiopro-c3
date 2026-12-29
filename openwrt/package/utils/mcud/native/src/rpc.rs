@@ -25,6 +25,7 @@ impl Daemon {
                 reply.text(c"source", self.panel.source.name());
                 reply.int(c"battery", self.panel.battery_pct);
                 reply.bool(c"charging", self.panel.charging);
+                reply.bool(c"charging_known", self.panel.charging_known);
                 reply.bool(c"mute", self.muted);
                 self.power_policy(reply);
             }

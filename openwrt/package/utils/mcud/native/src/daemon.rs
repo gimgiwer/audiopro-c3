@@ -124,7 +124,12 @@ impl Daemon {
             .unwrap_or(cfg.volume);
         // The MCU reports charger transitions, not the current state on every BAT+GET.
         let mut panel = Panel::default();
-        panel.charging = read_state(CHARGING_FILE).is_ok_and(|value| value == b"1\n");
+        if let Ok(value) = read_state(CHARGING_FILE)
+            && matches!(value.as_slice(), b"0\n" | b"1\n")
+        {
+            panel.charging = value == b"1\n";
+            panel.charging_known = true;
+        }
         if let Ok(battery) = read_state(BATTERY_FILE) {
             panel.restore_battery(&battery);
         }
@@ -455,6 +460,10 @@ impl Daemon {
         if self.ma_active() && self.ma_send(&format!("mixer volume {level}")) {
             self.ma_legacy_readback(true);
             return;
+        }
+        if self.cfg.ma_owns {
+            self.volume_handoff = Some(now);
+            let _ = persist(MA_VOLUME_HANDOFF, b"");
         }
         self.volume = level;
         self.ramp(level, now);
@@ -1043,6 +1052,9 @@ impl Daemon {
             return;
         }
         self.next_tick = now + Duration::from_secs(5);
+        if self.panel.version.is_empty() || self.panel.confirmed_source().is_none() {
+            self.tx(b"AXX+MCU+VER\nAXX+PLM+GET\n");
+        }
         if self.mixer.is_none() {
             let target = if self.user_muted {
                 0

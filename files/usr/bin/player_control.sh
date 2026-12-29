@@ -32,16 +32,20 @@ resume_spotify() { spotify_cmd play; }
 mute_ctl() {
 	local ctl="$1" f="$LEVEL_DIR/premute_$1.level"
 	amixer -c 0 sget "$ctl" >/dev/null 2>&1 || return 1
-	amixer -c 0 sget "$ctl" | sed -n 's/.*\[\([0-9]*\)%\].*/\1/p' | head -1 > "$f"
+	if [ ! -r "$f" ]; then
+		amixer -c 0 sget "$ctl" | sed -n 's/.*\[\([0-9]*\)%\].*/\1/p' | head -1 >"$f"
+	fi
 	amixer -q -c 0 sset "$ctl" 0%
 }
 
 unmute_ctl() {
-	local ctl="$1" f="$LEVEL_DIR/premute_$1.level" lvl=100
+	local ctl="$1" f="$LEVEL_DIR/premute_$1.level" lvl
+	[ -r "$f" ] || return 0
 	amixer -c 0 sget "$ctl" >/dev/null 2>&1 || return 1
-	[ -r "$f" ] && read -r lvl < "$f"
-	case "$lvl" in ''|*[!0-9]*|0) lvl=100 ;; esac
-	amixer -q -c 0 sset "$ctl" "${lvl}%"
+	read -r lvl <"$f" || return 1
+	case "$lvl" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$lvl" -le 100 ] || return 1
+	amixer -q -c 0 sset "$ctl" "${lvl}%" || return 1
 	rm -f "$f"
 }
 

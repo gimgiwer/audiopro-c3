@@ -196,6 +196,12 @@ impl Stall {
 }
 
 pub(crate) fn for_abandoned_ducks(shared_spotify: bool, visit: impl FnMut(&'static str)) {
+    // These state files also cover intentional ducking across separate commands.
+    if Path::new("/tmp/ha_ducking.levels").is_file()
+        || Path::new("/tmp/alarm_prev_faders").is_file()
+    {
+        return;
+    }
     for_abandoned_ducks_at(
         Path::new(DUCK_LOCK),
         Path::new(PAUSED_STATE),
@@ -229,11 +235,8 @@ fn for_abandoned_ducks_at(
     }
     let mut buffer = [0; 128];
     let paused = read_limited(paused, &mut buffer).unwrap_or_default();
-    for ctl in [
-        "AirPlay", "Music", "TTS", "Alarm", "Timer", "Squeeze", "UPnP",
-    ] {
+    for ctl in ["Music", "TTS", "Alarm", "Timer", "Squeeze", "UPnP"] {
         let pause_marker = match ctl {
-            "AirPlay" => Some("airplay"),
             "Squeeze" => Some("squeeze"),
             _ => None,
         };

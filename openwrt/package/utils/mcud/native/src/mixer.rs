@@ -11,9 +11,7 @@ const FRONT_LEFT: c_int = 0;
 const PCM_PLAYBACK: c_int = 0;
 const PCM_NONBLOCK: c_int = 1;
 
-pub const DUCK_CONTROLS: &[&CStr] = &[
-    c"AirPlay", c"Music", c"TTS", c"Alarm", c"Timer", c"Squeeze", c"UPnP",
-];
+pub const DUCK_CONTROLS: &[&CStr] = &[c"Music", c"TTS", c"Alarm", c"Timer", c"Squeeze", c"UPnP"];
 
 const MASTER_CURVE: [i64; 101] = [
     0, 1, 151, 239, 301, 349, 389, 423, 452, 477, 500, 521, 540, 557, 573, 588, 602, 615, 628, 639,
