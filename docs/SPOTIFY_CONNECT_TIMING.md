@@ -21,7 +21,17 @@ On the MA 2.11.3 server, an isolated test fed the installed FFmpeg output stage 
 
 In FIFO-only tests on the MA server, PulseAudio targets below 280 ms gave longer gaps with 190–200 ms interruptions in the synthetic writer. With the target held at 280 ms, an 8 KiB FIFO reduced median server queue time by 12–35 ms compared with 16 KiB. Both FIFO sizes preserved the frame sequence in the tests with writer gaps up to 180 ms, and in the separate tests with a deliberately interrupted reader. Under 190–200 ms writer interruptions with FFmpeg reading, both sizes could insert silence and the result varied with the phase of the interruption. During user-started playback, measure Slimproto buffer occupancy alongside the PulseAudio queues to identify which part of the path still has headroom.
 
-In active Slimproto `STAT` reports, divide `output_buffer_fullness` by 352.8 to get milliseconds of decoded stereo audio at 44.1 kHz. The input buffer reports compressed bytes on FLAC streams and needs a separate time measurement. Squeezelite already subtracts its ALSA delay when calculating elapsed playback time.
+## Direct Spotify playback on the installed C3
+
+The direct C3 stream on MA 2.11.3 sent packed stereo PCM at 44.1 kHz and 24 bits. Its measured receive rate was 264.57 bytes/ms. Divide Slimproto `STAT` input bytes by 264.6 and decoded output bytes by 352.8 for this format. A compressed FLAC stream needs a different input calculation. Squeezelite already subtracts its ALSA delay from elapsed playback time.
+
+With the 280 ms Pulse target and 8 KiB FIFO, 76 active samples gave a median capture queue of 302 ms. The two speaker queues together held a median of 627 ms across 155 active reports after startup, then 580 ms across 45 reports between 394 and 438 seconds. Pairing each server reading with the nearest active speaker report within 550 ms gave 74 pairs. Their combined queue ranged from 780 to 1022 ms, with a median of 906 ms. These counters exclude the hardware output and cannot establish the offset between a lyric highlight and the audible word.
+
+The ALSA stream kept the same start timestamp and advanced in all 154 active one-second samples. The panel daemon, Music Assistant and Soloist agreed on 6% volume.
+
+An isolated PulseAudio and FFmpeg test on the MA server compared synthetic frame markers under writer stalls of up to 180 ms. A 400 ms initial read allowance introduced gaps in two late-reader runs. At 450 ms, all eight runs with 512- and 1024-frame writes delivered continuous markers. When the FIFO reader opened before the writer, the first marker arrived 4–95 ms earlier than at 500 ms. Late readers saw little benefit.
+
+The 2.11.3 patch selects 450 ms only for the direct C3 when Soloist reports an active, buffering session as MA resolves the source. This snapshot precedes the FIFO open. It cannot guarantee that the producer will still be buffering when FFmpeg reads its first block. The effect on live lyrics needs a separate listening check.
 
 ## Keep crossfade enabled
 

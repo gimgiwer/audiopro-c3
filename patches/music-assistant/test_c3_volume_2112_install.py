@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import c3_volume_2_11_2 as stage
 import pytest
+from test_c3_volume_2_11_2 import methods
 
 PLAYER = "02:1a:2b:3c:4d:5e"
 OTHER = "02:1a:2b:3c:4d:6f"
@@ -193,6 +196,43 @@ def test_2113_upgrades_the_previous_capture_patch_and_rolls_back(root: Path):
     ]
     assert run(root, "--rollback").returncode == 0
     assert snapshot(root) == before
+
+
+def test_2113_limits_read_ahead_only_while_direct_c3_is_buffering(root: Path):
+    if not (fixture := os.getenv("MA_2113_FIXTURE")):
+        pytest.skip("set MA_2113_FIXTURE to unmodified Music Assistant 2.11.3 sources")
+    for relative in stage.STOCK:
+        (root / relative).write_bytes((Path(fixture) / relative).read_bytes())
+    for relative, hunks in stage.patch_hunks(PLAYER, "2.11.3").items():
+        path = root / relative
+        path.write_bytes(stage.transform(path.read_bytes(), hunks))
+    assert stage.install("--apply", root, PLAYER, "2.11.3") == 0
+    backend = root / stage.SOLOIST_BACKEND
+    get_source = methods(
+        backend,
+        ["get_stream_source"],
+        {
+            "BackendStreamSource": SimpleNamespace,
+            "StreamType": SimpleNamespace(NAMED_PIPE="pipe"),
+            "LIVE_SOURCE_INPUT_BURST": 0.5,
+        },
+    )["get_stream_source"]
+
+    def burst(player: str, status: str) -> str:
+        daemon = SimpleNamespace(
+            _sink=SimpleNamespace(fifo_path="test.pcm"),
+            _server=SimpleNamespace(generation=1),
+            _sink_generation=1,
+            _sink_prefix="spotify_connect_" + player.replace(":", "_"),
+            _last_status=status,
+            _device_active=True,
+        )
+        return asyncio.run(get_source(daemon)).extra_input_args[-1]
+
+    assert burst(PLAYER, "buffering") == "0.45"
+    assert burst(PLAYER, "playing") == "0.5"
+    assert burst(OTHER, "buffering") == "0.5"
+    assert stage.install("--check", root, PLAYER, "2.11.3") == 0
 
 
 def test_write_failure_restores_previously_replaced_modules(root: Path, monkeypatch):

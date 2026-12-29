@@ -30,6 +30,8 @@ A direct C3 Spotify session older than 500 ms waits 150 ms for a stable playback
 
 For the direct C3 Spotify Connect target, the installer requests 280 ms and limits the capture FIFO to 8 KiB on 2.11.3. It upgrades the earlier 16 KiB configuration in place. On 2.11.2 it requests 900 ms. PulseAudio negotiates the playback queue and prebuffering. These settings apply to Soloist on the server. Measure the actual queue during playback to assess the server delay.
 
+On 2.11.3, MA allows FFmpeg 450 ms of initial read-ahead when the direct C3 source reports an active session in the buffering state at stream resolution. An already playing source keeps the full 500 ms. See [C3 queue measurements](SPOTIFY_CONNECT_TIMING.md).
+
 ## Restore the panel buttons
 
 Music Assistant 2.10.16 with aioslimproto 3.2.3 forwards unhandled CLI buttons to Squeezelite. The stock handler ignores play and pause. It checks for a local queue before handling track changes. The C3 patch routes those five commands to the player controller before that check, only for `02:00:00:00:00:57`.

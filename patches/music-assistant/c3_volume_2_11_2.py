@@ -17,6 +17,7 @@ PATCH = Path(__file__).with_suffix(".patch")
 BACKUP_SUFFIX = ".c3-volume-2112-stock"
 PULSE_CAPTURE = Path("music_assistant/helpers/pulse_capture.py")
 SPOTIFY_PROVIDER = Path("music_assistant/providers/spotify_connect/provider.py")
+SOLOIST_BACKEND = Path("music_assistant/providers/spotify_connect/soloist/backend.py")
 PREVIOUS_PROVIDERS = {
     "33f3a017d209ba0e27028d7be60b3212e3d98ebfbdf0e61c527129fd79f7acc6",
     "0e21b178ab6af58f0f20436a145ba8c469416db6dab4a69bf0f18599074220d6",
@@ -27,9 +28,7 @@ STOCK = {
         "music_assistant/providers/squeezelite/provider.py"
     ): "ec77e316c89720a4039fea885c9a9a9eb2ce95db45c3056b50be8b4107fc5720",
     SPOTIFY_PROVIDER: "0c214984d7a5d9d48da461b50b3387406b1620115243e5d0c65519f3ced4145d",
-    Path(
-        "music_assistant/providers/spotify_connect/soloist/backend.py"
-    ): "82e44a92b616922c3f2974fe70fbf3800490e404b6952fc2b0c42938160ce15a",
+    SOLOIST_BACKEND: "82e44a92b616922c3f2974fe70fbf3800490e404b6952fc2b0c42938160ce15a",
     PULSE_CAPTURE: "d0e5c02e3406ff2b2d988231429f80a1833302ecbd36ef9f05f090740ef83591",
 }
 CAPTURE_BUILDS = {
@@ -163,11 +162,25 @@ def install(
     backups = {}
     patched = set()
     stock = STOCK | {PULSE_CAPTURE: CAPTURE_BUILDS[version][0]}
+    c3_sink = "spotify_connect_" + configured_id.replace(":", "_")
     for relative, hunks in patch_hunks(configured_id, version).items():
         previous_hunks = []
+        if relative == SOLOIST_BACKEND and version == "2.11.3":
+            previous_hunks.append(hunks)
+            hunks = [
+                *hunks,
+                (
+                    "                str(LIVE_SOURCE_INPUT_BURST),\n",
+                    (
+                        '                "0.45"\n'
+                        f'                if self._sink_prefix == "{c3_sink}"\n'
+                        '                and self._device_active and self._last_status == "buffering"\n'
+                        "                else str(LIVE_SOURCE_INPUT_BURST),\n"
+                    ),
+                ),
+            ]
         if relative == PULSE_CAPTURE and version == "2.11.3":
             previous_hunks.append(hunks)
-            c3_sink = "spotify_connect_" + configured_id.replace(":", "_")
             resize_fifo = (
                 f'        capacity = 16384 if name_prefix == "{c3_sink}" else _FIFO_CAPACITY\n'
                 "        _set_fifo_capacity(fifo_path, capacity)\n"
@@ -230,7 +243,9 @@ def install(
                 raise ValueError(f"backup drift: {relative}")
         elif action == "--apply":
             backups[backup] = original
-        if kind == "patched" or (kind == "previous" and relative == SPOTIFY_PROVIDER):
+        if kind == "patched" or (
+            kind == "previous" and relative in (SPOTIFY_PROVIDER, SOLOIST_BACKEND)
+        ):
             patched.add(relative)
         files[path] = current, original if action == "--rollback" else candidate
         print(f"{kind}: {relative} {digest(current)}")
