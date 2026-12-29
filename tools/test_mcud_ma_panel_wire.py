@@ -46,10 +46,14 @@ def wait_for(fd: int, expected: bytes, duration: float = 2.0) -> None:
 
 def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
     saved = Path("/etc/mcud.volume")
+    live = Path("/tmp/mcud.volume")
     handoff = owns_ma and not enabled
     marker = Path("/tmp/mcud-ma-volume-handoff")
     if handoff:
         marker.touch()
+        live.write_text("25\n")
+    else:
+        live.unlink(missing_ok=True)
     saved.write_text("25\n" if handoff else "100\n" if owns_ma else "50\n")
     master, slave = pty.openpty()
     SERIAL.symlink_to(os.ttyname(slave))
@@ -77,6 +81,11 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                 try:
                     peer, _ = listener.accept()
                     with peer:
+                        if handoff:
+                            startup = collect(master, 0.1)
+                            assert b"AXX+BOT+DON\n" not in startup, startup
+                            assert b"AXX+POW+000\n" not in startup, startup
+                            assert b"AXX+MCU+VER\n" in startup, startup
 
                         def press(
                             frame: bytes,

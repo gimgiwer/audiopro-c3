@@ -264,14 +264,18 @@ impl Daemon {
 
     fn boot(&mut self) {
         const STEP: Duration = Duration::from_millis(100);
-        for command in [
-            b"AXX+MCU+RDY\n".as_slice(),
-            b"AXX+POW+000\n",
-            b"AXX+BOT+DON\n",
-            b"AXX+M2S+007\nAXX+M2S+011\n",
-        ] {
-            self.tx(command);
-            std::thread::sleep(STEP);
+        // A userspace restart keeps the live state in tmpfs. The cold handshake
+        // makes the already-running MCU restore its own volume and input.
+        if read_state(LIVE_VOLUME_FILE).is_err() {
+            for command in [
+                b"AXX+MCU+RDY\n".as_slice(),
+                b"AXX+POW+000\n",
+                b"AXX+BOT+DON\n",
+                b"AXX+M2S+007\nAXX+M2S+011\n",
+            ] {
+                self.tx(command);
+                std::thread::sleep(STEP);
+            }
         }
         for (tag, val) in [
             ("RA0", self.ra0),
