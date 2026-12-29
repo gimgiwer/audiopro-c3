@@ -192,6 +192,7 @@ def rig(stock: Path, source: Path, player_id: str = C3) -> NS:
     spotify.logger = logging.getLogger("c3-volume-2112")
     daemon = NS(
         player_id=player_id,
+        active_player_id=player_id,
         in_use_by_player=player_id,
         backend=backend,
         playing=True,
@@ -264,12 +265,14 @@ def test_phone_can_lower_confirmed_direct_volume_during_connect(sources):
     async def exercise(player_id):
         state = rig(stock, candidate, player_id)
         state.daemon.last_session_active_time = state.clock.value
+        state.daemon.in_use_by_player = None
         await state.spotify._push_volume_to_backend(state.daemon, 25)
         await state.backend._handle_volume_changed(100)
         await state.backend._handle_volume_changed(16)
         await state.backend._handle_volume_changed(25)
         await state.backend._handle_volume_changed(100)
         assert state.calls.device == []
+        state.daemon.in_use_by_player = player_id
         await state.backend._handle_volume_changed(15)
         await state.backend._handle_volume_changed(0)
         await state.backend._handle_volume_changed(100)
@@ -282,6 +285,20 @@ def test_phone_can_lower_confirmed_direct_volume_during_connect(sources):
     assert direct.device == [15, 0, 19]
     assert direct.spotify == [25]
     assert asyncio.run(exercise("aa:bb:cc:dd:ee:ff")).device == [19]
+
+
+def test_direct_volume_ignores_reports_after_session_loss(sources):
+    stock, candidate = sources
+
+    async def exercise():
+        state = rig(stock, candidate)
+        state.daemon.spotify_session_active = False
+        # A stopped backend can leave its stream claim until MA tears it down.
+        await state.backend._handle_volume_changed(100)
+        assert state.player.volume_level == 25
+        assert state.calls.device == []
+
+    asyncio.run(exercise())
 
 
 def test_concurrent_phone_then_panel_keeps_newer_panel_volume(sources):

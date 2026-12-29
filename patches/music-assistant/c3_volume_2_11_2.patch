@@ -174,14 +174,19 @@
 +            daemon.c3_volume_echoes.clear()
              # A (re)activation supersedes any deferred play_media from a previous
              # session. Reconcile afterwards because 'playing' or 'buffering' may arrive first.
-@@ -1469,6 +1493,18 @@
+@@ -1469,6 +1493,23 @@
          :param daemon: The daemon the volume change originates from.
          :param volume: The reported volume as a 0-100 percentage.
          """
 +        direct_c3 = (
-+            daemon.player_id == "02:00:00:00:00:57" and daemon.in_use_by_player == daemon.player_id
++            daemon.player_id == "02:00:00:00:00:57"
++            and (daemon.in_use_by_player or daemon.active_player_id or daemon.player_id)
++            == daemon.player_id
 +        )
 +        if direct_c3:
++            if not daemon.spotify_session_active:
++                return
++            # The initial echo can arrive before MA grants the stream claim.
 +            now = time.monotonic()
 +            while daemon.c3_volume_echoes and daemon.c3_volume_echoes[0][1] <= now:
 +                daemon.c3_volume_echoes.popleft()
@@ -193,7 +198,7 @@
          # Ignore our own echo: the backend emits a 'volume' event for the value we
          # just pushed in on_volume_change; re-applying it would ping-pong.
          if volume == daemon.last_volume_sent:
-@@ -1476,5 +1512,11 @@
+@@ -1476,5 +1517,11 @@
          # Ignore the volume the backend reports right after a session becomes
          # active — the player's own volume should win in that window.
 -        if time.time() - daemon.last_session_active_time < INITIAL_VOLUME_GRACE_S:
@@ -206,14 +211,16 @@
 +        ):
              self.logger.debug("Ignoring initial volume_changed event after session active")
              return
-@@ -1527,6 +1569,16 @@
+@@ -1527,6 +1574,18 @@
          :param volume: Volume percentage to send.
          :raises Exception: If the request to the backend fails.
          """
 +        ack = None
 +        if (
 +            daemon.player_id == "02:00:00:00:00:57"
-+            and daemon.in_use_by_player == daemon.player_id
++            and daemon.spotify_session_active
++            and (daemon.in_use_by_player or daemon.active_player_id or daemon.player_id)
++            == daemon.player_id
 +            and self._resolve_volume_mode() == VOLUME_MODE_SYNC_SPOTIFY
 +            and isinstance(daemon.backend, SoloistBackend)
 +        ):
@@ -223,7 +230,7 @@
          previous_volume = daemon.last_volume_sent
          # Record BEFORE the call: the backend echoes a 'volume' event back, and
          # that echo can arrive over the event stream while we're still awaiting
-@@ -1536,6 +1588,9 @@
+@@ -1536,6 +1595,9 @@
          try:
              await daemon.backend.set_volume(volume)
          except Exception:

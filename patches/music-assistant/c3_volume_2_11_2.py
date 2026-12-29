@@ -17,7 +17,10 @@ PATCH = Path(__file__).with_suffix(".patch")
 BACKUP_SUFFIX = ".c3-volume-2112-stock"
 PULSE_CAPTURE = Path("music_assistant/helpers/pulse_capture.py")
 SPOTIFY_PROVIDER = Path("music_assistant/providers/spotify_connect/provider.py")
-PREVIOUS_PROVIDER = "33f3a017d209ba0e27028d7be60b3212e3d98ebfbdf0e61c527129fd79f7acc6"
+PREVIOUS_PROVIDERS = {
+    "33f3a017d209ba0e27028d7be60b3212e3d98ebfbdf0e61c527129fd79f7acc6",
+    "0e21b178ab6af58f0f20436a145ba8c469416db6dab4a69bf0f18599074220d6",
+}
 STOCK = {
     Path(
         "music_assistant/providers/squeezelite/provider.py"
@@ -200,7 +203,7 @@ def install(
             relative == SPOTIFY_PROVIDER
             and configured_id.encode() in current
             and digest(current.replace(configured_id.encode(), EXAMPLE_ID.encode()))
-            == PREVIOUS_PROVIDER
+            in PREVIOUS_PROVIDERS
         ):
             kind, original = "previous", read_regular(backup)
             if digest(original) != stock[relative]:

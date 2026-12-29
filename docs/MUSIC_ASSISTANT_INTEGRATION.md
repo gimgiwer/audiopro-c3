@@ -6,7 +6,7 @@ The C3 plays audio over Slimproto. Its panel sends transport commands over the L
 
 The [C3 patch](../patches/music-assistant/c3_volume_2_11_2.patch) routes C3 LMS volume writes through the player controller and prevents concurrent Spotify and panel updates from taking the volume locks in opposite orders. It also suppresses late Soloist echoes during rapid changes. Use it with `sync_spotify` for direct C3 sessions.
 
-On connection, Music Assistant sends the speaker volume to Spotify. Once Soloist acknowledges the current level for the direct C3 stream, the phone can lower it or set it to zero during the first three seconds. The startup guard still ignores increases during those three seconds to prevent a reconnect at full volume. Group sessions retain the original guard.
+On connection, Music Assistant sends the speaker volume to Spotify and accepts the acknowledgment even if the C3 stream has yet to open. Once the stream opens and Soloist has confirmed the level, the phone can lower it or set it to zero during the first three seconds. The startup guard still ignores increases during those three seconds to prevent a reconnect at full volume. Reports after a direct C3 session disconnects cannot change the speaker level. Group sessions retain the original guard.
 
 Keep [the installer](../patches/music-assistant/c3_volume_2_11_2.py) beside its `.patch` file and run it with Python from the MA environment. Pass the configured C3 Slimproto MAC address as `--player-id`; the installer substitutes it for the public example ID. `--root` can select an offline `site-packages` directory containing the MA package metadata.
 
