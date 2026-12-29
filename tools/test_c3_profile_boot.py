@@ -256,6 +256,24 @@ enable_all
 test "$(uci -q get profile.main.mode)" = smarthome
 reject '^start (librespot|uhttpd|cron)$' /tmp/trace
 . /profile-auto
+uci -q set mcud.main.ma_host=192.0.2.1
+uci -q set squeezelite.options.server_addr=192.0.2.2
+uci -q set squeezelite.options.server_port=3485
+slim_available=0
+nc() {
+    case "$1:$2" in
+        192.0.2.1:9090) printf 'players 0 0 count%%3A0\n' ;;
+        192.0.2.2:3485) test "$slim_available" = 1 ;;
+        *) return 1 ;;
+    esac
+}
+if ma_reachable; then
+    printf '%s\n' 'CLI availability alone must not select Smart Home' >&2
+    exit 1
+fi
+slim_available=1
+ma_reachable || exit 1
+unset -f nc
 reachable=0
 active=0
 ma_reachable() { test "$reachable" = 1; }
@@ -481,6 +499,10 @@ def isolated_boot(root: Path, tmp: Path, rc_common: Path) -> None:
         "head",
         "cut",
         "mkdir",
+        "mkfifo",
+        "mktemp",
+        "rmdir",
+        "sleep",
     ):
         cmd += ["--ro-bind", f"/usr/bin/{utility}", f"/usr/bin/{utility}"]
     for name, destination in (

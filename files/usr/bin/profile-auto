@@ -3,6 +3,29 @@
 # shellcheck disable=SC3043
 # Auto changes UCI's RAM overlay; only explicit user configuration is committed.
 
+slim_reachable() {
+	local host port probe seconds=0
+	host="$(uci -q get squeezelite.options.server_addr)"
+	# Without a fixed address, Squeezelite finds its server by discovery.
+	case "$host" in '') return 0 ;; -*) return 1 ;; esac
+	port="$(uci -q get squeezelite.options.server_port)"
+	[ -n "$port" ] || port=3483
+	case "$port" in *[!0-9]*) return 1 ;; esac
+	# Slimproto closes on EOF. This checks the separate listener without registering a player.
+	nc "$host" "$port" </dev/null >/dev/null 2>&1 &
+	probe=$!
+	while kill -0 "$probe" 2>/dev/null; do
+		if [ "$seconds" -ge 3 ]; then
+			kill "$probe" 2>/dev/null
+			wait "$probe" 2>/dev/null
+			return 1
+		fi
+		sleep 1
+		seconds=$((seconds + 1))
+	done
+	wait "$probe"
+}
+
 ma_reachable() {
 	local host port answer dir probe
 	host="$(uci -q get mcud.main.ma_host)"
@@ -29,8 +52,7 @@ ma_reachable() {
 	wait "$probe" 2>/dev/null
 	rm -f "$dir/request" "$dir/response"
 	rmdir "$dir"
-	case "$answer" in 'players 0 0 count%3A'* | 'players 0 0 count:'*) return 0 ;; esac
-	return 1
+	case "$answer" in 'players 0 0 count%3A'* | 'players 0 0 count:'*) slim_reachable ;; *) return 1 ;; esac
 }
 
 idle() {
