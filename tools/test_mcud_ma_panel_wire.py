@@ -258,6 +258,19 @@ def exercise(*, enabled: bool, owns_ma: bool) -> dict[str, list[str]]:
                                 )
                             else:
                                 press(b"MCU+KEY+VOL+\n", None, [], [], "local_level")
+                        if handoff:
+                            # The isolated runtime has no ALSA device.
+                            peer.sendall(
+                                PLAYER
+                                + b" status - 1 tags:alKd power%3A1 mode%3Aplay "
+                                b"mixer%20volume%3A25 current_title%3Aprobe\n"
+                            )
+                            time.sleep(0.1)
+                            meta = json.loads(Path("/tmp/audiopro_meta.json").read_text())
+                            assert meta["playing"] is True
+                            assert b"AXX+PLY+001" not in collect(master, 0.05)
+                            os.write(master, b"MCU+PLY+GET\n")
+                            wait_for(master, b"AXX+PLY+000\n", 0.2)
 
                 finally:
                     daemon.terminate()

@@ -47,6 +47,10 @@ impl Source {
 pub(crate) struct PlaybackMirror(Option<(bool, bool)>);
 
 impl PlaybackMirror {
+    pub(crate) fn playing(&self) -> bool {
+        self.0.is_some_and(|(playing, _)| playing)
+    }
+
     pub(crate) fn update(
         &mut self,
         playing: bool,

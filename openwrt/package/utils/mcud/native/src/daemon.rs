@@ -690,7 +690,7 @@ impl Daemon {
             www: self.www,
             mic: Path::new("/dev/dsp1").exists(),
             visible_volume: self.visible_volume(),
-            playing: self.playing,
+            playing: self.playback_mirror.playing(),
         };
         if self.cfg.log >= 2 {
             eprintln!("mcud: UART RX: [{}]", String::from_utf8_lossy(frame));
