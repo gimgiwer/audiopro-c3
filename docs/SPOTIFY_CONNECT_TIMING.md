@@ -45,6 +45,12 @@ Two matched runs with a reader open about 250 ms before the writer compared 450,
 
 The 2.11.3 patch selects 450 ms only for the direct C3 when Soloist reports an active, buffering session as MA resolves the source. This snapshot precedes the FIFO open. It cannot guarantee that the producer will still be buffering when FFmpeg reads its first block. The effect on live lyrics needs a separate listening check.
 
+## Leading silence in the capture FIFO
+
+A paced reader of the private PulseAudio 17 FIFO received 813 ms of zero frames before the synthetic writer submitted its first block. It read the first marker 37 ms after the writer started. The zero frames were already in the PCM stream before FFmpeg. Suspending the idle sink with `module-suspend-on-idle` gave the same raw prefix. In a separate run, a sink confirmed suspended before startup still yielded 859 ms of leading silence through the two FFmpeg stages after the producer connected.
+
+Setting `use_system_clock_for_timing=yes` on the pipe sink reduced leading silence in an early-reader run from 859 ms to 232 ms. The same 8 KiB FIFO lost the first 6142 marker frames when the reader opened 123 ms after the writer started. The timed sink drops frames when the FIFO is full. A 256 KiB FIFO preserved the sequence with readers opening up to 387 ms late in these runs. Its capacity is about 743 ms of PCM, so a long enough reader stall can still cause frame loss. The installed sink uses backpressure. A live capture is needed to determine how much of the C3 delay comes from this startup condition.
+
 ## Keep crossfade enabled
 
 Keep the 3000 ms crossfade fixed when comparing capture settings. Take readings within a track and around track boundaries. A transition can introduce a jump that a single device offset cannot correct.
