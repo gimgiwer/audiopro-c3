@@ -129,6 +129,9 @@ def rig(stock: Path, source: Path, player_id: str = C3) -> NS:
                 "on_volume_change",
                 "_push_volume_to_backend",
                 "_handle_volume_event",
+                "_handle_connection_lost",
+                "_drop_stopped_claim",
+                "_release_stream_claim",
             ],
             namespace,
         ),
@@ -299,6 +302,40 @@ def test_direct_volume_ignores_reports_after_session_loss(sources):
         assert state.calls.device == []
 
     asyncio.run(exercise())
+
+
+def test_soloist_exit_releases_the_old_direct_stream_on_resume(sources):
+    stock, candidate = sources
+
+    async def exercise(player_id):
+        state = rig(stock, candidate, player_id)
+        provider, daemon = state.spotify, state.daemon
+        daemon.active_session_id = "old-stream"
+        daemon.stopped_session_id = None
+        provider._set_play_state = lambda d, *, playing: setattr(d, "playing", playing)
+
+        def schedule_stop(d, player, *, paused):
+            assert player == player_id and paused
+            d.stopped_session_id = d.active_session_id
+
+        provider._schedule_pause_stop = schedule_stop
+
+        async def deactivate():
+            pytest.fail("the old stream must not deactivate the new session")
+
+        daemon.backend.deactivate = deactivate
+        provider._handle_connection_lost(daemon)
+        assert not daemon.spotify_session_active and not daemon.playing
+        daemon.playing = daemon.spotify_session_active = True
+        provider._drop_stopped_claim(daemon)
+        if player_id == C3:
+            assert daemon.in_use_by_player is None
+            await provider._release_stream_claim(daemon, player_id, "old-stream")
+        else:
+            assert daemon.in_use_by_player == player_id
+
+    asyncio.run(exercise(C3))
+    asyncio.run(exercise("aa:bb:cc:dd:ee:ff"))
 
 
 def test_concurrent_phone_then_panel_keeps_newer_panel_volume(sources):

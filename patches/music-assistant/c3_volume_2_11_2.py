@@ -20,6 +20,7 @@ SPOTIFY_PROVIDER = Path("music_assistant/providers/spotify_connect/provider.py")
 PREVIOUS_PROVIDERS = {
     "33f3a017d209ba0e27028d7be60b3212e3d98ebfbdf0e61c527129fd79f7acc6",
     "0e21b178ab6af58f0f20436a145ba8c469416db6dab4a69bf0f18599074220d6",
+    "be12ecd6fdb64a96944c785160c17b1f2b4fb353155e51418cb5cebe90d96176",
 }
 STOCK = {
     Path(

@@ -8,6 +8,8 @@ The [C3 patch](../patches/music-assistant/c3_volume_2_11_2.patch) routes C3 LMS 
 
 On connection, Music Assistant sends the speaker volume to Spotify and accepts the acknowledgment even if the C3 stream has yet to open. Once the stream opens and Soloist has confirmed the level, the phone can lower it or set it to zero during the first three seconds. The startup guard still ignores increases during those three seconds to prevent a reconnect at full volume. Reports after a direct C3 session disconnects cannot change the speaker level. Group sessions retain the original guard.
 
+If Soloist exits while the direct C3 stream is open, MA pauses that source. This lets Spotify resume with a fresh stream even though the old capture FIFO stays open.
+
 Keep [the installer](../patches/music-assistant/c3_volume_2_11_2.py) beside its `.patch` file and run it with Python from the MA environment. Pass the configured C3 Slimproto MAC address as `--player-id`; the installer substitutes it for the public example ID. `--root` can select an offline `site-packages` directory containing the MA package metadata.
 
 ```sh
